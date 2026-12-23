@@ -171,22 +171,17 @@ fn capitalised<'a>(
     sentence_initial: bool,
     found: Cow<'a, str>,
 ) -> Answer<'a> {
-    let word = guesser.word(
-        prepared.normalised,
-        lowered,
-        sentence_initial,
-        Some((&found, false)),
-    );
-    match guesser.best(&word) {
-        Some(better) if better != found => Answer {
-            lemma: Cow::Owned(better),
-            source: Source::Rule,
-        },
-        _ => Answer {
+    let better = guesser.guess(prepared.normalised, lowered, sentence_initial, Some(&found));
+    better.map_or(
+        Answer {
             lemma: found,
             source: Source::ExternalLower,
         },
-    }
+        |lemma| Answer {
+            lemma: Cow::Owned(lemma),
+            source: Source::Rule,
+        },
+    )
 }
 
 /// What the tables hold for an unknown word in another spelling.

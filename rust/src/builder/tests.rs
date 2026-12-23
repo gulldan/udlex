@@ -2135,6 +2135,16 @@ fn compounds_are_divided_and_endless_words_are_not_searched() {
     let destination = build_with_lessons(temporary.path(), None, &train, Some('_'));
     let lexicon = Lexicon::open(&destination).unwrap();
     assert_eq!(lexicon.lemma("karuaed", false), "karu_aed");
+    // Asked again, or where another word took its place, it gets the same answer.
+    let words = [
+        "karuaed", "Karuaed", "karutuba", "KARUAED", "aedkaru", "karuaed",
+    ];
+    for word in words.iter().chain(&words) {
+        for opens in [false, true] {
+            let first = Lexicon::open(&destination).unwrap();
+            assert_eq!(lexicon.lemma(word, opens), first.lemma(word, opens));
+        }
+    }
     // Trying every split would take minutes.
     let endless = "karuaed".repeat(100_000);
     assert!(!lexicon.lemma(&endless, false).contains('_'));

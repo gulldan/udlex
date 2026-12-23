@@ -11,6 +11,7 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::{Mutex, OnceLock};
 
 use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
@@ -29,6 +30,10 @@ pub const MAX_VOTES: usize = 8;
 const MAX_PROPOSALS: usize = 10;
 /// Letters of the longest word that is searched for parts.
 const LONGEST_COMPOUND: usize = 64;
+/// How many guesses are kept, and the bytes of the longest word that is: names
+/// and terms return within a text, and a guess costs as much as fifty lookups.
+const REMEMBERED: usize = 1 << 14;
+const LONGEST_REMEMBERED: usize = 64;
 /// Added to every share, so that an edit that a level never saw has a logarithm.
 const UNSEEN: f32 = 0.02;
 
@@ -381,6 +386,15 @@ impl Level {
     }
 }
 
+/// A word with what [`Guesser::guess`] answered.
+struct Remembered {
+    hash: u64,
+    form: Box<str>,
+    lemma: Option<Box<str>>,
+}
+
+type Slot = Mutex<Option<Box<Remembered>>>;
+
 /// A language's guesser, read from its file.
 pub struct Guesser {
     sections: Sections,
@@ -390,6 +404,8 @@ pub struct Guesser {
     boundary: Option<char>,
     /// The weights before those of the edits, which every candidate needs.
     named: Vec<f32>,
+    /// The last guesses; a word may be at the slot of its hash or next to it.
+    recent: OnceLock<Box<[Slot]>>,
 }
 
 impl std::fmt::Debug for Guesser {
@@ -420,6 +436,7 @@ impl Guesser {
             edits,
             folds,
             boundary: char::from_u32(boundary).filter(|&mark| mark != '\0'),
+            recent: OnceLock::new(),
             sections,
         })
     }
@@ -442,13 +459,58 @@ impl Guesser {
         .unwrap_or_default()
     }
 
-    /// The lemma of a word outside the tables; `None` when it is its own.
-    pub fn guess(&self, form: &str, lowered: &str, opens: bool) -> Option<String> {
+    /// The lemma of a word outside the tables, or of one that the dictionaries
+    /// know in lowercase only. `None` when it is the word, or their answer.
+    pub fn guess(
+        &self,
+        form: &str,
+        lowered: &str,
+        opens: bool,
+        dictionary: Option<&str>,
+    ) -> Option<String> {
         if !lowered.chars().any(char::is_alphabetic) {
             return None;
         }
-        let word = self.word(form, lowered, opens, None);
-        self.best(&word).filter(|lemma| *lemma != word.form)
+        let new = || {
+            let word = self.word(form, lowered, opens, dictionary.map(|lemma| (lemma, false)));
+            let known = dictionary.unwrap_or(&word.form);
+            self.best(&word).filter(|lemma| lemma != known)
+        };
+        if form.len() > LONGEST_REMEMBERED {
+            return new();
+        }
+        let state = mix(
+            u64::from(opens),
+            dictionary.map_or(0, |lemma| hash(1, lemma)),
+        );
+        let hash = hash(state, form);
+        let recent = self
+            .recent
+            .get_or_init(|| (0..REMEMBERED).map(|_| Mutex::new(None)).collect());
+        #[expect(clippy::cast_possible_truncation, reason = "only the low bits matter")]
+        let place = hash as usize & (REMEMBERED - 1);
+        let slots = [recent.get(place), recent.get(place ^ 1)];
+        // Another thread may be at a slot, or was when the process forked.
+        for slot in slots.into_iter().flatten() {
+            if let Ok(slot) = slot.try_lock()
+                && let Some(known) = slot.as_deref()
+                && known.hash == hash
+                && *known.form == *form
+            {
+                return known.lemma.as_deref().map(str::to_owned);
+            }
+        }
+        let lemma = new();
+        let free = |slot: &&Slot| slot.try_lock().is_ok_and(|slot| slot.is_none());
+        let slot = slots.into_iter().flatten().find(free).or(slots[0]);
+        if let Some(mut slot) = slot.and_then(|slot| slot.try_lock().ok()) {
+            *slot = Some(Box::new(Remembered {
+                hash,
+                form: form.into(),
+                lemma: lemma.as_deref().map(Box::from),
+            }));
+        }
+        lemma
     }
 
     /// The candidate with the highest score, the earlier one of equals.

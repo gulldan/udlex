@@ -9,8 +9,8 @@ is the accuracy of returning every token unchanged.
 
 | Scored on | Languages | Macro accuracy, % | Copy, % |
 | --- | ---: | ---: | ---: |
-| test | 103 | 91.32 | 58.41 |
-| 2-fold | 109 | 80.43 | 57.54 |
+| test | 103 | 92.35 | 58.41 |
+| 2-fold | 109 | 82.31 | 57.54 |
 | — | 12 | — | — |
 
 - **test**: the official test split, without sentences that occur in an earlier
@@ -45,227 +45,227 @@ build it was compared with.
 
 | Code | Language | Package | License | Scored on | Accuracy, % | Copy, % | Gold tokens | Treebank | Wheel, MB |
 | --- | --- | --- | --- | --- | ---: | ---: | ---: | --- | ---: |
-| abk | Abkhaz | `udlex-dict-abk` | CC-BY-SA-4.0 | 2-fold | 65.07 | 31.52 | 14,173 | UD_Abkhaz-AbNC | 0.56 |
-| abq | Abaza | `udlex-dict-abq` | CC-BY-SA-4.0 | 2-fold | 43.30 | 30.84 | 642 | UD_Abaza-ATB | 0.05 |
-| afr | Afrikaans | `udlex-dict-afr` | CC-BY-SA-4.0 | test | 98.91 | 78.93 | 10,063 | UD_Afrikaans-AfriBooms | 3.67 |
-| aii | Assyrian | `udlex-dict-aii` | CC-BY-SA-4.0 | 2-fold | 68.51 | 71.18 | 451 | UD_Assyrian-AS | 1.16 |
-| ajp | South Levantine Arabic | `udlex-dict-ajp` | CC-BY-SA-4.0 | 2-fold | 62.74 | 32.95 | 789 | UD_South_Levantine_Arabic-MADAR | 0.26 |
-| akk | Akkadian | `udlex-dict-akk` | CC-BY-SA-4.0 | 2-fold | 94.26 | 34.75 | 17,511 | UD_Akkadian-RIAO | 0.22 |
-| aln | Gheg | `udlex-dict-aln` | CC-BY-SA-4.0 | 2-fold | 88.54 | 49.38 | 15,944 | UD_Gheg-GPS | 0.13 |
-| amh | Amharic | `udlex-dict-amh` | CC-BY-SA-4.0 | 2-fold | 94.68 | 75.99 | 9,573 | UD_Amharic-ATT | 0.03 |
-| ang | Old English | `udlex-dict-ang` | CC-BY-SA-4.0 | 2-fold | 67.25 | 56.73 | 171 | UD_Old_English-Cairo | 1.65 |
-| apu | Apurina | `udlex-dict-apu` | CC-BY-SA-4.0 | 2-fold | 75.30 | 57.88 | 1,073 | UD_Apurina-UFPA | 0.03 |
-| aqz | Akuntsu | `udlex-dict-aqz` | CC-BY-SA-4.0 | 2-fold | 81.39 | 70.40 | 1,392 | UD_Akuntsu-TuDeT | 0.03 |
-| arb | Arabic | `udlex-dict-arb-nc` | CC-BY-NC-SA-4.0 | test | 92.36 | 13.18 | 28,183 | UD_Arabic-PADT | 13.86 |
-| arh | Ika | `udlex-dict-arh` | CC-BY-SA-4.0 | 2-fold | 85.07 | 53.92 | 3,570 | UD_Ika-ChibErgIS | 0.06 |
-| arr | Karo | `udlex-dict-arr` | CC-BY-SA-4.0 | 2-fold | 79.40 | 58.01 | 2,277 | UD_Karo-TuDeT | 0.02 |
+| abk | Abkhaz | `udlex-dict-abk` | CC-BY-SA-4.0 | 2-fold | 75.32 | 31.52 | 14,173 | UD_Abkhaz-AbNC | 0.92 |
+| abq | Abaza | `udlex-dict-abq` | CC-BY-SA-4.0 | 2-fold | 50.00 | 30.84 | 642 | UD_Abaza-ATB | 0.09 |
+| afr | Afrikaans | `udlex-dict-afr` | CC-BY-SA-4.0 | test | 98.94 | 78.93 | 10,063 | UD_Afrikaans-AfriBooms | 4.97 |
+| aii | Assyrian | `udlex-dict-aii` | CC-BY-SA-4.0 | 2-fold | 77.16 | 71.18 | 451 | UD_Assyrian-AS | 1.17 |
+| ajp | South Levantine Arabic | `udlex-dict-ajp` | CC-BY-SA-4.0 | 2-fold | 62.48 | 32.95 | 789 | UD_South_Levantine_Arabic-MADAR | 0.33 |
+| akk | Akkadian | `udlex-dict-akk` | CC-BY-SA-4.0 | 2-fold | 94.46 | 34.75 | 17,511 | UD_Akkadian-RIAO | 0.42 |
+| aln | Gheg | `udlex-dict-aln` | CC-BY-SA-4.0 | 2-fold | 89.71 | 49.38 | 15,944 | UD_Gheg-GPS | 0.30 |
+| amh | Amharic | `udlex-dict-amh` | CC-BY-SA-4.0 | 2-fold | 97.17 | 75.99 | 9,573 | UD_Amharic-ATT | 0.04 |
+| ang | Old English | `udlex-dict-ang` | CC-BY-SA-4.0 | 2-fold | 66.08 | 56.73 | 171 | UD_Old_English-Cairo | 1.99 |
+| apu | Apurina | `udlex-dict-apu` | CC-BY-SA-4.0 | 2-fold | 75.68 | 57.88 | 1,073 | UD_Apurina-UFPA | 0.07 |
+| aqz | Akuntsu | `udlex-dict-aqz` | CC-BY-SA-4.0 | 2-fold | 84.48 | 70.40 | 1,392 | UD_Akuntsu-TuDeT | 0.07 |
+| arb | Arabic | `udlex-dict-arb-nc` | CC-BY-NC-SA-4.0 | test | 94.02 | 13.18 | 28,183 | UD_Arabic-PADT | 17.17 |
+| arh | Ika | `udlex-dict-arh` | CC-BY-SA-4.0 | 2-fold | 86.81 | 53.92 | 3,570 | UD_Ika-ChibErgIS | 0.12 |
+| arr | Karo | `udlex-dict-arr` | CC-BY-SA-4.0 | 2-fold | 83.18 | 58.01 | 2,277 | UD_Karo-TuDeT | 0.08 |
 | asm | Assamese | `udlex-dict-asm` | CC-BY-SA-4.0 | test | 81.18 | 43.53 | 85 | UD_Assamese-AiW | 1.07 |
-| ave | Avestan | `udlex-dict-ave` | CC-BY-SA-4.0 | 2-fold | 45.12 | 0.34 | 297 | UD_Avestan-Old | 0.05 |
-| axm | Middle Armenian | `udlex-dict-axm` | CC-BY-SA-4.0 | 2-fold | 79.38 | 62.75 | 5,578 | UD_Middle_Armenian-ArmTDP | 0.10 |
-| aze | Azerbaijani | `udlex-dict-aze` | CC-BY-SA-4.0 | 2-fold | 77.09 | 49.94 | 873 | UD_Azerbaijani-TueCL | 9.47 |
-| azz | Highland Puebla Nahuatl | `udlex-dict-azz` | CC-BY-SA-4.0 | 2-fold | 90.01 | 53.71 | 9,836 | UD_Highland_Puebla_Nahuatl-ITML | 0.11 |
-| bam | Bambara | `udlex-dict-bam` | CC-BY-SA-4.0 | 2-fold | 86.30 | 27.69 | 12,609 | UD_Bambara-CRB | 0.12 |
+| ave | Avestan | `udlex-dict-ave` | CC-BY-SA-4.0 | 2-fold | 49.49 | 0.34 | 297 | UD_Avestan-Old | 0.07 |
+| axm | Middle Armenian | `udlex-dict-axm` | CC-BY-SA-4.0 | 2-fold | 80.03 | 62.75 | 5,578 | UD_Middle_Armenian-ArmTDP | 0.21 |
+| aze | Azerbaijani | `udlex-dict-aze` | CC-BY-SA-4.0 | 2-fold | 82.47 | 49.94 | 873 | UD_Azerbaijani-TueCL | 9.79 |
+| azz | Highland Puebla Nahuatl | `udlex-dict-azz` | CC-BY-SA-4.0 | 2-fold | 91.91 | 53.71 | 9,836 | UD_Highland_Puebla_Nahuatl-ITML | 0.23 |
+| bam | Bambara | `udlex-dict-bam` | CC-BY-SA-4.0 | 2-fold | 90.05 | 27.69 | 12,609 | UD_Bambara-CRB | 0.25 |
 | bar | Bavarian | `udlex-dict-bar` | CC-BY-SA-4.0 | — | — | — | — | — | 0.20 |
 | bej | Beja | `udlex-dict-bej` | CC-BY-SA-4.0 | — | — | — | — | — | 0.06 |
-| bel | Belarusian | `udlex-dict-bel` | CC-BY-SA-4.0 | test | 96.30 | 48.88 | 15,871 | UD_Belarusian-HSE | 30.04 |
-| ben | Bengali | `udlex-dict-ben` | CC-BY-SA-4.0 | 2-fold | 86.88 | 65.62 | 320 | UD_Bengali-BRU | 0.60 |
-| bgs | Tagabawa | `udlex-dict-bgs` | CC-BY-SA-4.0 | 2-fold | 82.84 | 73.23 | 874 | UD_Tagabawa-GJA | 0.03 |
-| bho | Bhojpuri | `udlex-dict-bho` | CC-BY-SA-4.0 | 2-fold | 89.12 | 75.95 | 5,085 | UD_Bhojpuri-BHTB | 0.05 |
-| bor | Bororo | `udlex-dict-bor` | CC-BY-SA-4.0 | test | 88.99 | 60.31 | 13,884 | UD_Bororo-BDT | 0.39 |
-| bre | Breton | `udlex-dict-bre` | CC-BY-SA-4.0 | 2-fold | 92.59 | 56.93 | 9,996 | UD_Breton-KEB | 0.56 |
-| brh | Brahui | `udlex-dict-brh` | CC-BY-SA-4.0 | 2-fold | 77.29 | 61.17 | 819 | UD_Brahui-Kholum | 0.04 |
-| bul | Bulgarian | `udlex-dict-bul-nc` | CC-BY-NC-SA-4.0 | 2-fold | 94.93 | 52.52 | 154,888 | UD_Bulgarian-BTB | 5.36 |
-| bxr | Buryat | `udlex-dict-bxr` | CC-BY-SA-4.0 | test† | 63.72 | 54.50 | 9,960 | UD_Buryat-BDT | 0.05 |
-| cat | Catalan | `udlex-dict-cat` | CC-BY-SA-4.0 | test | 98.05 | 68.48 | 59,571 | UD_Catalan-AnCora | 2.88 |
-| ceb | Cebuano | `udlex-dict-ceb` | CC-BY-SA-4.0 | 2-fold | 83.32 | 60.38 | 1,517 | UD_Cebuano-GJA | 0.24 |
-| ces | Czech | `udlex-dict-ces-nc` | CC-BY-NC-SA-4.0 | test | 98.69 | 53.92 | 298,180 | UD_Czech-PDTC | 10.70 |
-| che | Chechen | `udlex-dict-che-nc` | CC-BY-NC-SA-4.0 | 2-fold | 60.38 | 48.47 | 3,132 | UD_Chechen-MottDT | 0.19 |
-| chu | Old Church Slavonic | `udlex-dict-chu-nc` | CC-BY-NC-SA-4.0 | test | 88.49 | 21.98 | 19,816 | UD_Old_Church_Slavonic-PROIEL | 4.34 |
+| bel | Belarusian | `udlex-dict-bel` | CC-BY-SA-4.0 | test | 96.81 | 48.88 | 15,871 | UD_Belarusian-HSE | 34.31 |
+| ben | Bengali | `udlex-dict-ben` | CC-BY-SA-4.0 | 2-fold | 87.19 | 65.62 | 320 | UD_Bengali-BRU | 0.80 |
+| bgs | Tagabawa | `udlex-dict-bgs` | CC-BY-SA-4.0 | 2-fold | 85.93 | 73.23 | 874 | UD_Tagabawa-GJA | 0.06 |
+| bho | Bhojpuri | `udlex-dict-bho` | CC-BY-SA-4.0 | 2-fold | 89.38 | 75.95 | 5,085 | UD_Bhojpuri-BHTB | 0.20 |
+| bor | Bororo | `udlex-dict-bor` | CC-BY-SA-4.0 | test | 90.71 | 60.31 | 13,884 | UD_Bororo-BDT | 1.19 |
+| bre | Breton | `udlex-dict-bre` | CC-BY-SA-4.0 | 2-fold | 92.86 | 56.93 | 9,996 | UD_Breton-KEB | 0.85 |
+| brh | Brahui | `udlex-dict-brh` | CC-BY-SA-4.0 | 2-fold | 77.66 | 61.17 | 819 | UD_Brahui-Kholum | 0.09 |
+| bul | Bulgarian | `udlex-dict-bul-nc` | CC-BY-NC-SA-4.0 | 2-fold | 96.61 | 52.52 | 154,888 | UD_Bulgarian-BTB | 7.04 |
+| bxr | Buryat | `udlex-dict-bxr` | CC-BY-SA-4.0 | test† | 63.94 | 54.50 | 9,960 | UD_Buryat-BDT | 0.08 |
+| cat | Catalan | `udlex-dict-cat` | CC-BY-SA-4.0 | test | 98.58 | 68.48 | 59,571 | UD_Catalan-AnCora | 4.91 |
+| ceb | Cebuano | `udlex-dict-ceb` | CC-BY-SA-4.0 | 2-fold | 88.13 | 60.38 | 1,517 | UD_Cebuano-GJA | 0.37 |
+| ces | Czech | `udlex-dict-ces-nc` | CC-BY-NC-SA-4.0 | test | 99.29 | 53.92 | 298,180 | UD_Czech-PDTC | 18.69 |
+| che | Chechen | `udlex-dict-che-nc` | CC-BY-NC-SA-4.0 | 2-fold | 59.83 | 48.47 | 3,132 | UD_Chechen-MottDT | 0.31 |
+| chu | Old Church Slavonic | `udlex-dict-chu-nc` | CC-BY-NC-SA-4.0 | test | 91.86 | 21.98 | 19,816 | UD_Old_Church_Slavonic-PROIEL | 6.04 |
 | ckb | Central Kurdish | `udlex-dict-ckb` | CC-BY-SA-4.0 | test | 72.13 | 66.39 | 122 | UD_Central_Kurdish-Mukri | 0.13 |
 | ckt | Chukchi | `udlex-dict-ckt` | CC-BY-SA-4.0 | — | — | — | — | — | 0.04 |
 | cmn | Mandarin Chinese | `udlex-dict-cmn` | CC-BY-SA-4.0 | test | 99.89 | 99.33 | 12,010 | UD_Chinese-GSDSimp | 0.42 |
-| cop | Coptic | `udlex-dict-cop` | CC-BY-SA-4.0 | test | 90.51 | 63.66 | 10,348 | UD_Coptic-Scriptorium | 1.92 |
-| cpg | Cappadocian | `udlex-dict-cpg` | CC-BY-SA-4.0 | 2-fold | 69.46 | 39.95 | 3,952 | UD_Cappadocian-TueCL | 0.10 |
-| ctn | Chintang | `udlex-dict-ctn-nc` | CC-BY-NC-SA-4.0 | 2-fold | 77.05 | 48.91 | 14,199 | UD_Chintang-CTNTB | 0.29 |
-| cux | Cuicatec | `udlex-dict-cux` | CC-BY-SA-4.0 | 2-fold | 97.80 | 71.29 | 3,682 | UD_Cuicatec-MesoTree | 0.02 |
-| cym | Welsh | `udlex-dict-cym` | CC-BY-SA-4.0 | test | 95.60 | 60.96 | 17,026 | UD_Welsh-CCG | 1.13 |
-| dan | Danish | `udlex-dict-dan` | CC-BY-SA-4.0 | test | 96.27 | 66.82 | 10,022 | UD_Danish-DDT | 2.21 |
-| dar | Dargwa | `udlex-dict-dar-nc` | CC-BY-NC-SA-4.0 | 2-fold | 82.53 | 45.67 | 4,276 | UD_Dargwa-Mehweb | 0.10 |
-| deu | German | `udlex-dict-deu` | CC-BY-SA-4.0 | test | 98.82 | 66.60 | 329,795 | UD_German-HDT | 19.22 |
-| drs | Gedeo | `udlex-dict-drs` | CC-BY-SA-4.0 | 2-fold | 94.42 | 92.19 | 269 | UD_Gedeo-GDT | 0.01 |
-| dta | Daur | `udlex-dict-dta` | CC-BY-SA-4.0 | 2-fold | 87.41 | 71.47 | 659 | UD_Daur-GDUD | 0.03 |
-| egy | Egyptian | `udlex-dict-egy` | CC-BY-SA-4.0 | test | 91.50 | 52.89 | 11,436 | UD_Egyptian-PC | 0.29 |
-| ell | (Modern) Greek | `udlex-dict-ell-nc` | CC-BY-NC-SA-4.0 | test | 97.40 | 43.25 | 10,656 | UD_Greek-GDT | 20.86 |
-| eme | Teko | `udlex-dict-eme` | CC-BY-SA-4.0 | 2-fold | 64.64 | 35.04 | 2,808 | UD_Teko-TuDeT | 0.10 |
-| eng | English | `udlex-dict-eng-nc` | CC-BY-NC-SA-4.0 | test | 98.26 | 77.91 | 28,156 | UD_English-GUM | 13.26 |
-| epo | Esperanto | `udlex-dict-epo` | CC-BY-SA-4.0 | 2-fold | 94.71 | 71.32 | 3,797 | UD_Esperanto-Prago | 3.29 |
-| ess | Yupik | `udlex-dict-ess` | CC-BY-SA-4.0 | 2-fold | 81.90 | 39.48 | 1,464 | UD_Yupik-SLI | 0.05 |
-| est | Estonian | `udlex-dict-est-nc` | CC-BY-NC-SA-4.0 | test | 92.94 | 47.38 | 48,309 | UD_Estonian-EDT | 8.20 |
-| eus | Basque | `udlex-dict-eus-nc` | CC-BY-NC-SA-4.0 | test | 95.51 | 48.69 | 24,312 | UD_Basque-BDT | 3.27 |
-| eve | Even | `udlex-dict-eve` | CC-BY-SA-4.0 | 2-fold | 97.52 | 97.87 | 282 | UD_Even-GDUD | 0.03 |
-| evn | Evenki | `udlex-dict-evn` | CC-BY-SA-4.0 | 2-fold | 31.73 | 32.53 | 249 | UD_Evenki-GDUD | 0.17 |
+| cop | Coptic | `udlex-dict-cop` | CC-BY-SA-4.0 | test | 96.74 | 63.66 | 10,348 | UD_Coptic-Scriptorium | 2.35 |
+| cpg | Cappadocian | `udlex-dict-cpg` | CC-BY-SA-4.0 | 2-fold | 71.20 | 39.95 | 3,952 | UD_Cappadocian-TueCL | 0.12 |
+| ctn | Chintang | `udlex-dict-ctn-nc` | CC-BY-NC-SA-4.0 | 2-fold | 81.48 | 48.91 | 14,199 | UD_Chintang-CTNTB | 0.51 |
+| cux | Cuicatec | `udlex-dict-cux` | CC-BY-SA-4.0 | 2-fold | 98.51 | 71.29 | 3,682 | UD_Cuicatec-MesoTree | 0.02 |
+| cym | Welsh | `udlex-dict-cym` | CC-BY-SA-4.0 | test | 96.31 | 60.96 | 17,026 | UD_Welsh-CCG | 1.64 |
+| dan | Danish | `udlex-dict-dan` | CC-BY-SA-4.0 | test | 97.19 | 66.82 | 10,022 | UD_Danish-DDT | 3.47 |
+| dar | Dargwa | `udlex-dict-dar-nc` | CC-BY-NC-SA-4.0 | 2-fold | 88.63 | 45.67 | 4,276 | UD_Dargwa-Mehweb | 0.19 |
+| deu | German | `udlex-dict-deu` | CC-BY-SA-4.0 | test | 99.05 | 66.60 | 329,795 | UD_German-HDT | 32.09 |
+| drs | Gedeo | `udlex-dict-drs` | CC-BY-SA-4.0 | 2-fold | 94.42 | 92.19 | 269 | UD_Gedeo-GDT | 0.03 |
+| dta | Daur | `udlex-dict-dta` | CC-BY-SA-4.0 | 2-fold | 88.32 | 71.47 | 659 | UD_Daur-GDUD | 0.05 |
+| egy | Egyptian | `udlex-dict-egy` | CC-BY-SA-4.0 | test | 93.53 | 52.89 | 11,436 | UD_Egyptian-PC | 0.59 |
+| ell | (Modern) Greek | `udlex-dict-ell-nc` | CC-BY-NC-SA-4.0 | test | 97.85 | 43.25 | 10,656 | UD_Greek-GDT | 28.18 |
+| eme | Teko | `udlex-dict-eme` | CC-BY-SA-4.0 | 2-fold | 77.81 | 35.04 | 2,808 | UD_Teko-TuDeT | 0.19 |
+| eng | English | `udlex-dict-eng-nc` | CC-BY-NC-SA-4.0 | test | 98.47 | 77.91 | 28,156 | UD_English-GUM | 18.32 |
+| epo | Esperanto | `udlex-dict-epo` | CC-BY-SA-4.0 | 2-fold | 94.89 | 71.32 | 3,797 | UD_Esperanto-Prago | 3.29 |
+| ess | Yupik | `udlex-dict-ess` | CC-BY-SA-4.0 | 2-fold | 84.70 | 39.48 | 1,464 | UD_Yupik-SLI | 0.10 |
+| est | Estonian | `udlex-dict-est-nc` | CC-BY-NC-SA-4.0 | test | 95.33 | 47.38 | 48,309 | UD_Estonian-EDT | 12.01 |
+| eus | Basque | `udlex-dict-eus-nc` | CC-BY-NC-SA-4.0 | test | 96.55 | 48.69 | 24,312 | UD_Basque-BDT | 4.37 |
+| eve | Even | `udlex-dict-eve` | CC-BY-SA-4.0 | 2-fold | 97.16 | 97.87 | 282 | UD_Even-GDUD | 0.06 |
+| evn | Evenki | `udlex-dict-evn` | CC-BY-SA-4.0 | 2-fold | 34.54 | 32.53 | 249 | UD_Evenki-GDUD | 0.26 |
 | fao | Faroese | `udlex-dict-fao` | CC-BY-SA-4.0 | test | 100.00 | 100.00 | 1,105 | UD_Faroese-FarPaHC | 0.56 |
-| fin | Finnish | `udlex-dict-fin` | CC-BY-SA-4.0 | test | 92.91 | 43.26 | 20,989 | UD_Finnish-TDT | 372.83 |
-| fra | French | `udlex-dict-fra` | CC-BY-SA-4.0 | test | 97.74 | 65.21 | 9,959 | UD_French-GSD | 24.65 |
-| frm | Middle French | `udlex-dict-frm-nc` | CC-BY-NC-SA-4.0 | test | 94.02 | 44.17 | 13,586 | UD_Middle_French-PROFITEROLE | 0.70 |
-| fro | Old French | `udlex-dict-fro-nc` | CC-BY-NC-SA-4.0 | 2-fold | 54.67 | 35.22 | 143,511 | UD_Old_French-PROFITEROLE | 1.93 |
-| fsl | French Sign Language | `udlex-dict-fsl` | CC-BY-SA-4.0 | 2-fold | 90.89 | 79.84 | 615 | UD_French_Sign_Language-STKAutogramm | 0.03 |
-| gla | Scottish Gaelic | `udlex-dict-gla` | CC-BY-SA-4.0 | test | 94.22 | 64.19 | 10,551 | UD_Scottish_Gaelic-ARCOSG | 0.53 |
-| gld | Nanai | `udlex-dict-gld` | CC-BY-SA-4.0 | 2-fold | 76.49 | 50.06 | 821 | UD_Nanai-GDUD | 0.05 |
-| gle | Irish | `udlex-dict-gle` | CC-BY-SA-4.0 | test | 94.29 | 61.91 | 10,100 | UD_Irish-IDT | 1.88 |
-| glg | Galician | `udlex-dict-glg-nc` | CC-BY-NC-SA-4.0 | test | 97.24 | 64.68 | 29,740 | UD_Galician-CTG | 4.15 |
-| glv | Manx | `udlex-dict-glv` | CC-BY-SA-4.0 | test† | 95.00 | 72.94 | 10,252 | UD_Manx-Cadhan | 0.12 |
-| gor | Gorontalo | `udlex-dict-gor` | CC-BY-SA-4.0 | 2-fold | 83.90 | 61.46 | 205 | UD_Gorontalo-BungoLoLombi | 0.02 |
-| got | Gothic | `udlex-dict-got-nc` | CC-BY-NC-SA-4.0 | test | 95.43 | 41.33 | 9,878 | UD_Gothic-PROIEL | 2.30 |
-| grc | Ancient Greek | `udlex-dict-grc-nc` | CC-BY-NC-SA-4.0 | test | 96.93 | 16.49 | 13,091 | UD_Ancient_Greek-PROIEL | 15.48 |
+| fin | Finnish | `udlex-dict-fin` | CC-BY-SA-4.0 | test | 94.52 | 43.26 | 20,989 | UD_Finnish-TDT | 391.73 |
+| fra | French | `udlex-dict-fra` | CC-BY-SA-4.0 | test | 98.31 | 65.21 | 9,959 | UD_French-GSD | 30.83 |
+| frm | Middle French | `udlex-dict-frm-nc` | CC-BY-NC-SA-4.0 | test | 96.07 | 44.17 | 13,586 | UD_Middle_French-PROFITEROLE | 1.18 |
+| fro | Old French | `udlex-dict-fro-nc` | CC-BY-NC-SA-4.0 | 2-fold | 57.00 | 35.22 | 143,511 | UD_Old_French-PROFITEROLE | 2.52 |
+| fsl | French Sign Language | `udlex-dict-fsl` | CC-BY-SA-4.0 | 2-fold | 90.73 | 79.84 | 615 | UD_French_Sign_Language-STKAutogramm | 0.06 |
+| gla | Scottish Gaelic | `udlex-dict-gla` | CC-BY-SA-4.0 | test | 96.80 | 64.19 | 10,551 | UD_Scottish_Gaelic-ARCOSG | 1.08 |
+| gld | Nanai | `udlex-dict-gld` | CC-BY-SA-4.0 | 2-fold | 82.70 | 50.06 | 821 | UD_Nanai-GDUD | 0.10 |
+| gle | Irish | `udlex-dict-gle` | CC-BY-SA-4.0 | test | 95.78 | 61.91 | 10,100 | UD_Irish-IDT | 2.91 |
+| glg | Galician | `udlex-dict-glg-nc` | CC-BY-NC-SA-4.0 | test | 98.97 | 64.68 | 29,740 | UD_Galician-CTG | 6.66 |
+| glv | Manx | `udlex-dict-glv` | CC-BY-SA-4.0 | test† | 96.51 | 72.94 | 10,252 | UD_Manx-Cadhan | 0.27 |
+| gor | Gorontalo | `udlex-dict-gor` | CC-BY-SA-4.0 | 2-fold | 84.39 | 61.46 | 205 | UD_Gorontalo-BungoLoLombi | 0.03 |
+| got | Gothic | `udlex-dict-got-nc` | CC-BY-NC-SA-4.0 | test | 96.52 | 41.33 | 9,878 | UD_Gothic-PROIEL | 2.76 |
+| grc | Ancient Greek | `udlex-dict-grc-nc` | CC-BY-NC-SA-4.0 | test | 97.45 | 16.49 | 13,091 | UD_Ancient_Greek-PROIEL | 18.68 |
 | gsw | Alemannic | `udlex-dict-gsw` | CC-BY-SA-4.0 | — | — | — | — | — | 0.11 |
-| gub | Guajajara | `udlex-dict-gub` | CC-BY-SA-4.0 | 2-fold | 89.88 | 54.55 | 9,151 | UD_Guajajara-TuDeT | 0.10 |
-| gug | Guarani | `udlex-dict-gug` | CC-BY-SA-4.0 | 2-fold | 54.40 | 46.63 | 193 | UD_Guarani-OldTuDeT | 0.07 |
-| guj | Gujarati | `udlex-dict-guj` | CC-BY-SA-4.0 | 2-fold | 87.49 | 91.43 | 1,575 | UD_Gujarati-GujTB | 0.22 |
-| gun | Mbya Guarani | `udlex-dict-gun-nc` | CC-BY-NC-SA-4.0 | 2-fold | 84.67 | 60.09 | 1,318 | UD_Mbya_Guarani-Thomas | 0.04 |
-| gwi | Gwichin | `udlex-dict-gwi` | CC-BY-SA-4.0 | 2-fold | 59.59 | 29.87 | 636 | UD_Gwichin-TueCL | 0.05 |
-| gya | Northwest Gbaya | `udlex-dict-gya` | CC-BY-SA-4.0 | 2-fold | 93.36 | 68.02 | 4,156 | UD_Northwest_Gbaya-Autogramm | 0.05 |
-| hac | Gorani | `udlex-dict-hac` | CC-BY-SA-4.0 | 2-fold | 67.37 | 43.44 | 518 | UD_Gorani-Hawrami | 0.04 |
-| hat | Haitian Creole | `udlex-dict-hat` | CC-BY-SA-4.0 | test | 98.77 | 85.45 | 9,957 | UD_Haitian_Creole-Adolphe | 0.12 |
-| hau | Hausa | `udlex-dict-hau` | CC-BY-SA-4.0 | 2-fold | 91.19 | 58.98 | 15,291 | UD_Hausa-NorthernAutogramm | 0.18 |
-| hbo | Ancient Hebrew | `udlex-dict-hbo-nc` | CC-BY-NC-SA-4.0 | test | 86.74 | 12.96 | 14,972 | UD_Ancient_Hebrew-PTNK | 1.72 |
-| heb | Hebrew | `udlex-dict-heb-nc` | CC-BY-NC-SA-4.0 | test | 96.23 | 74.57 | 11,993 | UD_Hebrew-HTB | 1.62 |
-| hin | Hindi | `udlex-dict-hin-nc` | CC-BY-NC-SA-4.0 | test | 96.30 | 72.10 | 35,413 | UD_Hindi-HDTB | 1.67 |
-| hit | Hittite | `udlex-dict-hit` | CC-BY-SA-4.0 | 2-fold | 49.96 | 16.50 | 1,309 | UD_Hittite-HitTB | 0.12 |
-| hrv | Croatian | `udlex-dict-hrv` | CC-BY-SA-4.0 | test | 97.36 | 47.40 | 24,203 | UD_Croatian-SET | 23.31 |
-| hsb | Upper Sorbian | `udlex-dict-hsb` | CC-BY-SA-4.0 | 2-fold | 89.27 | 54.24 | 11,167 | UD_Upper_Sorbian-UFAL | 0.77 |
-| hun | Hungarian | `udlex-dict-hun-nc` | CC-BY-NC-SA-4.0 | test | 94.61 | 66.09 | 10,432 | UD_Hungarian-Szeged | 22.15 |
-| hye | Armenian | `udlex-dict-hye` | CC-BY-SA-4.0 | test | 96.66 | 52.27 | 10,610 | UD_Armenian-ArmTDP | 9.57 |
-| hyw | Western Armenian | `udlex-dict-hyw` | CC-BY-SA-4.0 | test | 95.97 | 56.17 | 13,493 | UD_Western_Armenian-ArmTDP | 0.71 |
-| ind | Indonesian | `udlex-dict-ind` | CC-BY-SA-4.0 | test† | 97.74 | 82.10 | 10,007 | UD_Indonesian-CSUI | 1.29 |
-| isl | Icelandic | `udlex-dict-isl` | CC-BY-SA-4.0 | test | 94.43 | 52.93 | 139,575 | UD_Icelandic-IcePaHC | 49.25 |
-| ita | Italian | `udlex-dict-ita-nc` | CC-BY-NC-SA-4.0 | test | 97.07 | 65.43 | 10,416 | UD_Italian-ISDT | 21.18 |
-| jaa | Madi | `udlex-dict-jaa` | CC-BY-SA-4.0 | 2-fold | 78.10 | 57.14 | 105 | UD_Madi-Jarawara | 0.02 |
-| jav | Javanese | `udlex-dict-jav` | CC-BY-SA-4.0 | 2-fold | 91.90 | 67.21 | 14,341 | UD_Javanese-CSUI | 0.24 |
-| jpn | Japanese | `udlex-dict-jpn` | CC-BY-SA-4.0 | test | 96.13 | 78.60 | 13,034 | UD_Japanese-GSD | 31.98 |
-| kas | Kashmiri | `udlex-dict-kas` | CC-BY-SA-4.0 | 2-fold | 87.20 | 62.35 | 2,149 | UD_Kashmiri-Zaan | 0.09 |
-| kat | Georgian | `udlex-dict-kat` | CC-BY-SA-4.0 | test | 94.85 | 58.82 | 9,678 | UD_Georgian-GLC | 7.33 |
-| kaz | Kazakh | `udlex-dict-kaz` | CC-BY-SA-4.0 | test† | 76.00 | 50.05 | 10,007 | UD_Kazakh-KTB | 1.56 |
-| kbc | Kadiwéu | `udlex-dict-kbc-nc` | CC-BY-NC-SA-4.0 | 2-fold | 85.17 | 49.88 | 836 | UD_Kadiweu-Unicamp | 0.03 |
+| gub | Guajajara | `udlex-dict-gub` | CC-BY-SA-4.0 | 2-fold | 93.19 | 54.55 | 9,151 | UD_Guajajara-TuDeT | 0.18 |
+| gug | Guarani | `udlex-dict-gug` | CC-BY-SA-4.0 | 2-fold | 52.33 | 46.63 | 193 | UD_Guarani-OldTuDeT | 0.11 |
+| guj | Gujarati | `udlex-dict-guj` | CC-BY-SA-4.0 | 2-fold | 93.52 | 91.43 | 1,575 | UD_Gujarati-GujTB | 0.42 |
+| gun | Mbya Guarani | `udlex-dict-gun-nc` | CC-BY-NC-SA-4.0 | 2-fold | 88.24 | 60.09 | 1,318 | UD_Mbya_Guarani-Thomas | 0.07 |
+| gwi | Gwichin | `udlex-dict-gwi` | CC-BY-SA-4.0 | 2-fold | 60.53 | 29.87 | 636 | UD_Gwichin-TueCL | 0.08 |
+| gya | Northwest Gbaya | `udlex-dict-gya` | CC-BY-SA-4.0 | 2-fold | 97.62 | 68.02 | 4,156 | UD_Northwest_Gbaya-Autogramm | 0.11 |
+| hac | Gorani | `udlex-dict-hac` | CC-BY-SA-4.0 | 2-fold | 65.83 | 43.44 | 518 | UD_Gorani-Hawrami | 0.07 |
+| hat | Haitian Creole | `udlex-dict-hat` | CC-BY-SA-4.0 | test | 98.98 | 85.45 | 9,957 | UD_Haitian_Creole-Adolphe | 0.14 |
+| hau | Hausa | `udlex-dict-hau` | CC-BY-SA-4.0 | 2-fold | 92.56 | 58.98 | 15,291 | UD_Hausa-NorthernAutogramm | 0.36 |
+| hbo | Ancient Hebrew | `udlex-dict-hbo-nc` | CC-BY-NC-SA-4.0 | test | 95.69 | 12.96 | 14,972 | UD_Ancient_Hebrew-PTNK | 2.67 |
+| heb | Hebrew | `udlex-dict-heb-nc` | CC-BY-NC-SA-4.0 | test | 96.97 | 74.57 | 11,993 | UD_Hebrew-HTB | 2.58 |
+| hin | Hindi | `udlex-dict-hin-nc` | CC-BY-NC-SA-4.0 | test | 98.81 | 72.10 | 35,413 | UD_Hindi-HDTB | 3.22 |
+| hit | Hittite | `udlex-dict-hit` | CC-BY-SA-4.0 | 2-fold | 51.72 | 16.50 | 1,309 | UD_Hittite-HitTB | 0.17 |
+| hrv | Croatian | `udlex-dict-hrv` | CC-BY-SA-4.0 | test | 97.60 | 47.40 | 24,203 | UD_Croatian-SET | 26.50 |
+| hsb | Upper Sorbian | `udlex-dict-hsb` | CC-BY-SA-4.0 | 2-fold | 89.72 | 54.24 | 11,167 | UD_Upper_Sorbian-UFAL | 1.25 |
+| hun | Hungarian | `udlex-dict-hun-nc` | CC-BY-NC-SA-4.0 | test | 95.19 | 66.09 | 10,432 | UD_Hungarian-Szeged | 23.99 |
+| hye | Armenian | `udlex-dict-hye` | CC-BY-SA-4.0 | test | 97.33 | 52.27 | 10,610 | UD_Armenian-ArmTDP | 10.73 |
+| hyw | Western Armenian | `udlex-dict-hyw` | CC-BY-SA-4.0 | test | 96.92 | 56.17 | 13,493 | UD_Western_Armenian-ArmTDP | 1.64 |
+| ind | Indonesian | `udlex-dict-ind` | CC-BY-SA-4.0 | test† | 98.06 | 82.10 | 10,007 | UD_Indonesian-CSUI | 1.85 |
+| isl | Icelandic | `udlex-dict-isl` | CC-BY-SA-4.0 | test | 95.92 | 52.93 | 139,575 | UD_Icelandic-IcePaHC | 57.12 |
+| ita | Italian | `udlex-dict-ita-nc` | CC-BY-NC-SA-4.0 | test | 98.03 | 65.43 | 10,416 | UD_Italian-ISDT | 24.46 |
+| jaa | Madi | `udlex-dict-jaa` | CC-BY-SA-4.0 | 2-fold | 76.19 | 57.14 | 105 | UD_Madi-Jarawara | 0.02 |
+| jav | Javanese | `udlex-dict-jav` | CC-BY-SA-4.0 | 2-fold | 94.84 | 67.21 | 14,341 | UD_Javanese-CSUI | 0.51 |
+| jpn | Japanese | `udlex-dict-jpn` | CC-BY-SA-4.0 | test | 98.01 | 78.60 | 13,034 | UD_Japanese-GSD | 42.23 |
+| kas | Kashmiri | `udlex-dict-kas` | CC-BY-SA-4.0 | 2-fold | 87.99 | 62.35 | 2,149 | UD_Kashmiri-Zaan | 0.19 |
+| kat | Georgian | `udlex-dict-kat` | CC-BY-SA-4.0 | test | 95.31 | 58.82 | 9,678 | UD_Georgian-GLC | 8.17 |
+| kaz | Kazakh | `udlex-dict-kaz` | CC-BY-SA-4.0 | test† | 78.94 | 50.05 | 10,007 | UD_Kazakh-KTB | 1.91 |
+| kbc | Kadiwéu | `udlex-dict-kbc-nc` | CC-BY-NC-SA-4.0 | 2-fold | 87.56 | 49.88 | 836 | UD_Kadiweu-Unicamp | 0.05 |
 | kfx | Kullvi | `udlex-dict-kfx` | CC-BY-SA-4.0 | — | — | — | — | — | 0.01 |
-| kir | Kyrgyz | `udlex-dict-kir` | CC-BY-SA-4.0 | test† | 87.77 | 49.71 | 10,840 | UD_Kyrgyz-KTMU | 1.76 |
-| kmr | Northern Kurdish | `udlex-dict-kmr` | CC-BY-SA-4.0 | test† | 78.29 | 52.96 | 9,963 | UD_Northern_Kurdish-Kurmanji | 4.14 |
-| koi | Komi Permyak | `udlex-dict-koi` | CC-BY-SA-4.0 | test† | 71.71 | 57.91 | 898 | UD_Komi_Permyak-UH | 0.10 |
-| kor | Korean | `udlex-dict-kor` | CC-BY-SA-4.0 | test | 87.67 | 30.69 | 28,352 | UD_Korean-Kaist | 4.27 |
-| kpv | Komi Zyrian | `udlex-dict-kpv` | CC-BY-SA-4.0 | test† | 69.58 | 57.05 | 8,040 | UD_Komi_Zyrian-Lattice | 0.31 |
-| krl | Karelian | `udlex-dict-krl` | CC-BY-SA-4.0 | 2-fold | 78.27 | 43.26 | 3,093 | UD_Karelian-KKPP | 0.27 |
-| lat | Latin | `udlex-dict-lat-nc` | CC-BY-NC-SA-4.0 | test | 97.55 | 51.87 | 29,220 | UD_Latin-ITTB | 14.06 |
-| lav | Latvian | `udlex-dict-lav` | CC-BY-SA-4.0 | test | 96.06 | 47.48 | 37,080 | UD_Latvian-LVTB | 3.05 |
-| lij | Ligurian | `udlex-dict-lij` | CC-BY-SA-4.0 | test† | 78.17 | 66.18 | 6,683 | UD_Ligurian-GLT | 0.06 |
-| lit | Lithuanian | `udlex-dict-lit` | CC-BY-SA-4.0 | test | 96.01 | 44.06 | 11,953 | UD_Lithuanian-ALKSNIS | 2.05 |
-| ltg | Latgalian | `udlex-dict-ltg` | CC-BY-SA-4.0 | 2-fold | 71.76 | 47.65 | 170 | UD_Latgalian-Cairo | 0.07 |
-| ltz | Luxembourgish | `udlex-dict-ltz` | CC-BY-SA-4.0 | 2-fold | 87.38 | 64.08 | 206 | UD_Luxembourgish-LuxBank | 0.29 |
+| kir | Kyrgyz | `udlex-dict-kir` | CC-BY-SA-4.0 | test† | 88.85 | 49.71 | 10,840 | UD_Kyrgyz-KTMU | 2.13 |
+| kmr | Northern Kurdish | `udlex-dict-kmr` | CC-BY-SA-4.0 | test† | 77.34 | 52.96 | 9,963 | UD_Northern_Kurdish-Kurmanji | 6.41 |
+| koi | Komi Permyak | `udlex-dict-koi` | CC-BY-SA-4.0 | test† | 73.94 | 57.91 | 898 | UD_Komi_Permyak-UH | 0.13 |
+| kor | Korean | `udlex-dict-kor` | CC-BY-SA-4.0 | test | 89.42 | 30.69 | 28,352 | UD_Korean-Kaist | 10.99 |
+| kpv | Komi Zyrian | `udlex-dict-kpv` | CC-BY-SA-4.0 | test† | 69.66 | 57.05 | 8,040 | UD_Komi_Zyrian-Lattice | 0.34 |
+| krl | Karelian | `udlex-dict-krl` | CC-BY-SA-4.0 | 2-fold | 78.47 | 43.26 | 3,093 | UD_Karelian-KKPP | 0.40 |
+| lat | Latin | `udlex-dict-lat-nc` | CC-BY-NC-SA-4.0 | test | 98.81 | 51.87 | 29,220 | UD_Latin-ITTB | 15.40 |
+| lav | Latvian | `udlex-dict-lav` | CC-BY-SA-4.0 | test | 96.71 | 47.48 | 37,080 | UD_Latvian-LVTB | 3.64 |
+| lij | Ligurian | `udlex-dict-lij` | CC-BY-SA-4.0 | test† | 79.07 | 66.18 | 6,683 | UD_Ligurian-GLT | 0.10 |
+| lit | Lithuanian | `udlex-dict-lit` | CC-BY-SA-4.0 | test | 96.85 | 44.06 | 11,953 | UD_Lithuanian-ALKSNIS | 2.89 |
+| ltg | Latgalian | `udlex-dict-ltg` | CC-BY-SA-4.0 | 2-fold | 63.53 | 47.65 | 170 | UD_Latgalian-Cairo | 0.11 |
+| ltz | Luxembourgish | `udlex-dict-ltz` | CC-BY-SA-4.0 | 2-fold | 87.38 | 64.08 | 206 | UD_Luxembourgish-LuxBank | 0.42 |
 | lzh | Classical Chinese | `udlex-dict-lzh-nc` | CC-BY-NC-SA-4.0 | test | 99.70 | 98.16 | 25,043 | UD_Classical_Chinese-Kyoto | 0.21 |
-| lzz | Laz | `udlex-dict-lzz` | CC-BY-SA-4.0 | 2-fold | 76.89 | 51.77 | 2,237 | UD_Laz-BOUN | 0.29 |
-| mal | Malayalam | `udlex-dict-mal` | CC-BY-SA-4.0 | 2-fold | 80.14 | 61.66 | 2,402 | UD_Malayalam-UFAL | 0.35 |
-| mar | Marathi | `udlex-dict-mar` | CC-BY-SA-4.0 | test | 89.70 | 57.13 | 12,291 | UD_Marathi-CMUPAN | 1.81 |
-| mdf | Moksha | `udlex-dict-mdf` | CC-BY-SA-4.0 | test† | 69.25 | 49.85 | 4,305 | UD_Moksha-JR | 0.14 |
-| mjg | Tu | `udlex-dict-mjg` | CC-BY-SA-4.0 | 2-fold | 86.25 | 73.12 | 320 | UD_Tu-GDUD | 0.02 |
+| lzz | Laz | `udlex-dict-lzz` | CC-BY-SA-4.0 | 2-fold | 81.58 | 51.77 | 2,237 | UD_Laz-BOUN | 0.39 |
+| mal | Malayalam | `udlex-dict-mal` | CC-BY-SA-4.0 | 2-fold | 79.60 | 61.66 | 2,402 | UD_Malayalam-UFAL | 0.35 |
+| mar | Marathi | `udlex-dict-mar` | CC-BY-SA-4.0 | test | 90.23 | 57.13 | 12,291 | UD_Marathi-CMUPAN | 3.38 |
+| mdf | Moksha | `udlex-dict-mdf` | CC-BY-SA-4.0 | test† | 68.39 | 49.85 | 4,305 | UD_Moksha-JR | 0.18 |
+| mjg | Tu | `udlex-dict-mjg` | CC-BY-SA-4.0 | 2-fold | 87.19 | 73.12 | 320 | UD_Tu-GDUD | 0.03 |
 | mjl | Mandyali | `udlex-dict-mjl` | CC-BY-SA-4.0 | — | — | — | — | — | 0.01 |
-| mkd | Macedonian | `udlex-dict-mkd` | CC-BY-SA-4.0 | 2-fold | 89.35 | 65.90 | 1,343 | UD_Macedonian-MTB | 7.05 |
+| mkd | Macedonian | `udlex-dict-mkd` | CC-BY-SA-4.0 | 2-fold | 85.78 | 65.90 | 1,343 | UD_Macedonian-MTB | 7.39 |
 | mlt | Maltese | `udlex-dict-mlt` | CC-BY-SA-4.0 | — | — | — | — | — | 0.88 |
-| mnc | Manchu | `udlex-dict-mnc` | CC-BY-SA-4.0 | 2-fold | 92.60 | 74.22 | 446 | UD_Manchu-GDUD | 0.10 |
-| mon | Mongolian | `udlex-dict-mon` | CC-BY-SA-4.0 | 2-fold | 75.42 | 48.52 | 472 | UD_Mongolian-GDUD | 0.45 |
-| mpu | Makurap | `udlex-dict-mpu` | CC-BY-SA-4.0 | 2-fold | 80.79 | 73.45 | 177 | UD_Makurap-TuDeT | 0.01 |
-| mvf | Peripheral Mongolian | `udlex-dict-mvf` | CC-BY-SA-4.0 | 2-fold | 54.41 | 43.01 | 272 | UD_Peripheral_Mongolian-Ordos | 0.03 |
-| myu | Munduruku | `udlex-dict-myu` | CC-BY-SA-4.0 | 2-fold | 79.44 | 61.38 | 997 | UD_Munduruku-TuDeT | 0.03 |
-| myv | Erzya | `udlex-dict-myv` | CC-BY-SA-4.0 | test† | 87.28 | 50.31 | 10,470 | UD_Erzya-JR | 0.27 |
-| nap | Neapolitan | `udlex-dict-nap` | CC-BY-SA-4.0 | 2-fold | 74.13 | 61.69 | 201 | UD_Neapolitan-RB | 0.10 |
-| naq | Khoekhoe | `udlex-dict-naq-nc` | CC-BY-NC-SA-4.0 | test† | 95.00 | 70.31 | 6,638 | UD_Khoekhoe-KDT | 0.07 |
-| nds | Low German | `udlex-dict-nds` | CC-BY-SA-4.0 | test† | 82.60 | 61.65 | 10,966 | UD_Low_Saxon-LSDC | 0.25 |
-| neg | Negidal | `udlex-dict-neg` | CC-BY-SA-4.0 | 2-fold | 62.99 | 32.74 | 281 | UD_Negidal-GDUD | 0.03 |
-| nep | Nepali | `udlex-dict-nep` | CC-BY-SA-4.0 | 2-fold | 88.55 | 65.79 | 795 | UD_Nepali-BK | 0.65 |
-| nhi | Western Sierra Puebla Nahuatl | `udlex-dict-nhi` | CC-BY-SA-4.0 | 2-fold | 79.68 | 51.10 | 19,229 | UD_Western_Sierra_Puebla_Nahuatl-MesoTree | 0.25 |
-| nld | Dutch | `udlex-dict-nld-nc` | CC-BY-NC-SA-4.0 | test | 94.61 | 73.29 | 28,804 | UD_Dutch-LassySmall | 8.85 |
-| nmf | Naga | `udlex-dict-nmf` | CC-BY-SA-4.0 | test† | 73.84 | 55.43 | 2,890 | UD_Naga-Suansu | 0.02 |
-| nor | Norwegian | `udlex-dict-nor` | CC-BY-SA-4.0 | test | 98.03 | 53.94 | 24,697 | UD_Norwegian-Nynorsk | 13.24 |
-| oac | Oroch | `udlex-dict-oac` | CC-BY-SA-4.0 | 2-fold | 82.13 | 42.65 | 347 | UD_Oroch-GDUD | 0.02 |
-| oci | Occitan | `udlex-dict-oci-nc` | CC-BY-NC-SA-4.0 | test | 92.44 | 64.62 | 9,956 | UD_Occitan-TTB | 1.37 |
-| oge | Old Georgian | `udlex-dict-oge` | CC-BY-SA-4.0 | test | 87.31 | 46.66 | 13,028 | UD_Old_Georgian-GLC | 0.32 |
-| olo | Livvi | `udlex-dict-olo` | CC-BY-SA-4.0 | test† | 77.71 | 46.73 | 1,485 | UD_Livvi-KKPP | 8.05 |
-| ori | Odia | `udlex-dict-ori` | CC-BY-SA-4.0 | 2-fold | 84.09 | 75.16 | 1,578 | UD_Odia-ODTB | 0.08 |
-| orv | Old East Slavic | `udlex-dict-orv` | CC-BY-SA-4.0 | test | 82.57 | 41.15 | 10,008 | UD_Old_East_Slavic-Ruthenian | 1.97 |
-| ota | Ottoman Turkish | `udlex-dict-ota` | CC-BY-SA-4.0 | test | 93.16 | 47.06 | 10,007 | UD_Ottoman_Turkish-DUDU | 0.66 |
+| mnc | Manchu | `udlex-dict-mnc` | CC-BY-SA-4.0 | 2-fold | 91.26 | 74.22 | 446 | UD_Manchu-GDUD | 0.16 |
+| mon | Mongolian | `udlex-dict-mon` | CC-BY-SA-4.0 | 2-fold | 79.24 | 48.52 | 472 | UD_Mongolian-GDUD | 0.55 |
+| mpu | Makurap | `udlex-dict-mpu` | CC-BY-SA-4.0 | 2-fold | 79.66 | 73.45 | 177 | UD_Makurap-TuDeT | 0.02 |
+| mvf | Peripheral Mongolian | `udlex-dict-mvf` | CC-BY-SA-4.0 | 2-fold | 59.19 | 43.01 | 272 | UD_Peripheral_Mongolian-Ordos | 0.06 |
+| myu | Munduruku | `udlex-dict-myu` | CC-BY-SA-4.0 | 2-fold | 79.54 | 61.38 | 997 | UD_Munduruku-TuDeT | 0.06 |
+| myv | Erzya | `udlex-dict-myv` | CC-BY-SA-4.0 | test† | 87.79 | 50.31 | 10,470 | UD_Erzya-JR | 0.51 |
+| nap | Neapolitan | `udlex-dict-nap` | CC-BY-SA-4.0 | 2-fold | 74.13 | 61.69 | 201 | UD_Neapolitan-RB | 0.17 |
+| naq | Khoekhoe | `udlex-dict-naq-nc` | CC-BY-NC-SA-4.0 | test† | 96.29 | 70.31 | 6,638 | UD_Khoekhoe-KDT | 0.21 |
+| nds | Low German | `udlex-dict-nds` | CC-BY-SA-4.0 | test† | 84.37 | 61.65 | 10,966 | UD_Low_Saxon-LSDC | 0.49 |
+| neg | Negidal | `udlex-dict-neg` | CC-BY-SA-4.0 | 2-fold | 69.04 | 32.74 | 281 | UD_Negidal-GDUD | 0.05 |
+| nep | Nepali | `udlex-dict-nep` | CC-BY-SA-4.0 | 2-fold | 87.92 | 65.79 | 795 | UD_Nepali-BK | 0.76 |
+| nhi | Western Sierra Puebla Nahuatl | `udlex-dict-nhi` | CC-BY-SA-4.0 | 2-fold | 83.61 | 51.10 | 19,229 | UD_Western_Sierra_Puebla_Nahuatl-MesoTree | 0.52 |
+| nld | Dutch | `udlex-dict-nld-nc` | CC-BY-NC-SA-4.0 | test | 95.27 | 73.29 | 28,804 | UD_Dutch-LassySmall | 12.54 |
+| nmf | Naga | `udlex-dict-nmf` | CC-BY-SA-4.0 | test† | 72.87 | 55.43 | 2,890 | UD_Naga-Suansu | 0.03 |
+| nor | Norwegian | `udlex-dict-nor` | CC-BY-SA-4.0 | test | 98.16 | 53.94 | 24,697 | UD_Norwegian-Nynorsk | 16.31 |
+| oac | Oroch | `udlex-dict-oac` | CC-BY-SA-4.0 | 2-fold | 82.71 | 42.65 | 347 | UD_Oroch-GDUD | 0.04 |
+| oci | Occitan | `udlex-dict-oci-nc` | CC-BY-NC-SA-4.0 | test | 93.74 | 64.62 | 9,956 | UD_Occitan-TTB | 1.94 |
+| oge | Old Georgian | `udlex-dict-oge` | CC-BY-SA-4.0 | test | 88.64 | 46.66 | 13,028 | UD_Old_Georgian-GLC | 0.62 |
+| olo | Livvi | `udlex-dict-olo` | CC-BY-SA-4.0 | test† | 75.96 | 46.73 | 1,485 | UD_Livvi-KKPP | 8.29 |
+| ori | Odia | `udlex-dict-ori` | CC-BY-SA-4.0 | 2-fold | 82.89 | 75.16 | 1,578 | UD_Odia-ODTB | 0.21 |
+| orv | Old East Slavic | `udlex-dict-orv` | CC-BY-SA-4.0 | test | 83.98 | 41.15 | 10,008 | UD_Old_East_Slavic-Ruthenian | 3.27 |
+| ota | Ottoman Turkish | `udlex-dict-ota` | CC-BY-SA-4.0 | test | 94.17 | 47.06 | 10,007 | UD_Ottoman_Turkish-DUDU | 1.12 |
 | otk | Old Turkish | `udlex-dict-otk` | CC-BY-SA-4.0 | — | — | — | — | — | 0.02 |
 | pad | Paumari | `udlex-dict-pad` | CC-BY-SA-4.0 | — | — | — | — | — | 0.01 |
-| pan | Punjabi | `udlex-dict-pan` | CC-BY-SA-4.0 | test | 84.79 | 73.76 | 263 | UD_Punjabi-CS | 0.54 |
-| pay | Pesh | `udlex-dict-pay` | CC-BY-SA-4.0 | 2-fold | 83.86 | 63.90 | 3,252 | UD_Pesh-ChibErgIS | 0.05 |
-| pcm | Naija | `udlex-dict-pcm` | CC-BY-SA-4.0 | test | 99.16 | 94.35 | 14,130 | UD_Naija-NSC | 0.11 |
-| peh | Bonan | `udlex-dict-peh` | CC-BY-SA-4.0 | 2-fold | 82.54 | 81.20 | 7,868 | UD_Bonan-GDUD | 0.08 |
-| pes | Persian | `udlex-dict-pes` | CC-BY-SA-4.0 | test | 98.52 | 78.41 | 24,118 | UD_Persian-PerDT | 1.21 |
-| pka | Prakrit | `udlex-dict-pka` | CC-BY-SA-4.0 | 2-fold | 80.81 | 42.84 | 964 | UD_Prakrit-DIPI | 0.24 |
-| pli | Pali | `udlex-dict-pli` | CC-BY-SA-4.0 | 2-fold | 89.07 | 26.74 | 1,683 | UD_Pali-PaliCanon | 1.11 |
-| pol | Polish | `udlex-dict-pol-nc` | CC-BY-NC-SA-4.0 | test | 97.76 | 50.31 | 33,572 | UD_Polish-PDB | 67.68 |
-| por | Portuguese | `udlex-dict-por` | CC-BY-SA-4.0 | test | 97.10 | 70.30 | 25,597 | UD_Portuguese-GSD | 7.00 |
-| pro | Old Occitan | `udlex-dict-pro` | CC-BY-SA-4.0 | test | 92.97 | 45.07 | 9,330 | UD_Old_Occitan-CronOc | 0.28 |
-| pst | Pashto | `udlex-dict-pst` | CC-BY-SA-4.0 | 2-fold | 94.58 | 67.66 | 6,859 | UD_Pashto-Sikaram | 0.13 |
-| qaf | Maghrebi Arabic French | `udlex-dict-qaf` | CC-BY-SA-4.0 | test | 51.13 | 21.66 | 2,161 | UD_Maghrebi_Arabic_French-Arabizi | 0.16 |
-| qpm | Pomak | `udlex-dict-qpm-nc` | CC-BY-NC-SA-4.0 | test | 90.78 | 42.92 | 8,797 | UD_Pomak-Philotis | 0.32 |
-| qtd | Turkish German | `udlex-dict-qtd-nc` | CC-BY-NC-SA-4.0 | test | 92.97 | 64.93 | 14,084 | UD_Turkish_German-SAGT | 0.22 |
-| qti | Turkish English | `udlex-dict-qti` | CC-BY-SA-4.0 | 2-fold | 66.44 | 59.64 | 441 | UD_Turkish_English-BUTR | 0.03 |
-| quc | Kiche | `udlex-dict-quc` | CC-BY-SA-4.0 | 2-fold | 86.38 | 57.74 | 9,763 | UD_Kiche-IU | 0.14 |
-| ron | Romanian | `udlex-dict-ron` | CC-BY-SA-4.0 | test | 91.91 | 44.68 | 20,943 | UD_Romanian-Nonstandard | 10.56 |
-| ruc | Ruruuli-Lunyala | `udlex-dict-ruc-nc` | CC-BY-NC-SA-4.0 | 2-fold | 64.20 | 41.44 | 8,082 | UD_Ruuli-RDT | 0.19 |
-| rus | Russian | `udlex-dict-rus` | CC-BY-SA-4.0 | test | 96.50 | 56.08 | 15,334 | UD_Russian-Taiga | 69.24 |
-| sab | Bokota | `udlex-dict-sab` | CC-BY-SA-4.0 | 2-fold | 96.94 | 81.76 | 2,187 | UD_Bokota-ChibErgIS | 0.02 |
-| sah | Yakut | `udlex-dict-sah` | CC-BY-SA-4.0 | 2-fold | 88.58 | 47.08 | 1,453 | UD_Yakut-YKTDT | 0.15 |
-| san | Sanskrit | `udlex-dict-san` | CC-BY-SA-4.0 | test | 94.38 | 25.72 | 19,338 | UD_Sanskrit-Vedic | 7.72 |
-| say | Zaar | `udlex-dict-say` | CC-BY-SA-4.0 | test† | 80.90 | 61.47 | 9,964 | UD_Zaar-Autogramm | 0.10 |
-| sce | Dongxiang | `udlex-dict-sce` | CC-BY-SA-4.0 | 2-fold | 95.74 | 94.05 | 891 | UD_Dongxiang-GDUD | 0.02 |
-| scn | Sicilian | `udlex-dict-scn` | CC-BY-SA-4.0 | 2-fold | 80.60 | 60.07 | 11,204 | UD_Sicilian-STB | 0.32 |
-| sdh | Southern Kurdish | `udlex-dict-sdh` | CC-BY-SA-4.0 | test | 75.00 | 54.55 | 132 | UD_Southern_Kurdish-Garrusi | 0.05 |
-| sga | Old Irish | `udlex-dict-sga` | CC-BY-SA-4.0 | 2-fold | 62.65 | 44.08 | 431 | UD_Old_Irish-DipWBG | 0.23 |
-| sin | Sinhala | `udlex-dict-sin` | CC-BY-SA-4.0 | 2-fold | 72.92 | 58.70 | 879 | UD_Sinhala-STB | 0.07 |
-| sjo | Xibe | `udlex-dict-sjo-nc` | CC-BY-NC-SA-4.0 | 2-fold | 97.45 | 79.81 | 15,395 | UD_Xibe-XDT | 0.06 |
-| slk | Slovak | `udlex-dict-slk` | CC-BY-SA-4.0 | test | 95.75 | 44.59 | 12,702 | UD_Slovak-SNK | 10.48 |
-| slv | Slovenian | `udlex-dict-slv` | CC-BY-SA-4.0 | test | 97.83 | 49.89 | 25,407 | UD_Slovenian-SSJ | 29.30 |
-| sme | Northern Sami | `udlex-dict-sme` | CC-BY-SA-4.0 | test† | 92.44 | 47.55 | 9,927 | UD_North_Sami-Giella | 10.37 |
-| sms | Skolt Sami | `udlex-dict-sms` | CC-BY-SA-4.0 | test† | 68.18 | 55.11 | 2,954 | UD_Skolt_Sami-Giellagas | 0.10 |
-| snd | Sindhi | `udlex-dict-snd` | CC-BY-SA-4.0 | test | 97.21 | 76.40 | 10,957 | UD_Sindhi-Isra | 0.22 |
-| spa | Spanish | `udlex-dict-spa` | CC-BY-SA-4.0 | test | 98.39 | 68.89 | 53,584 | UD_Spanish-AnCora | 17.90 |
+| pan | Punjabi | `udlex-dict-pan` | CC-BY-SA-4.0 | test | 85.93 | 73.76 | 263 | UD_Punjabi-CS | 0.70 |
+| pay | Pesh | `udlex-dict-pay` | CC-BY-SA-4.0 | 2-fold | 87.64 | 63.90 | 3,252 | UD_Pesh-ChibErgIS | 0.12 |
+| pcm | Naija | `udlex-dict-pcm` | CC-BY-SA-4.0 | test | 99.33 | 94.35 | 14,130 | UD_Naija-NSC | 0.38 |
+| peh | Bonan | `udlex-dict-peh` | CC-BY-SA-4.0 | 2-fold | 82.35 | 81.20 | 7,868 | UD_Bonan-GDUD | 0.12 |
+| pes | Persian | `udlex-dict-pes` | CC-BY-SA-4.0 | test | 98.98 | 78.41 | 24,118 | UD_Persian-PerDT | 2.45 |
+| pka | Prakrit | `udlex-dict-pka` | CC-BY-SA-4.0 | 2-fold | 79.88 | 42.84 | 964 | UD_Prakrit-DIPI | 0.31 |
+| pli | Pali | `udlex-dict-pli` | CC-BY-SA-4.0 | 2-fold | 90.31 | 26.74 | 1,683 | UD_Pali-PaliCanon | 1.75 |
+| pol | Polish | `udlex-dict-pol-nc` | CC-BY-NC-SA-4.0 | test | 98.24 | 50.31 | 33,572 | UD_Polish-PDB | 74.57 |
+| por | Portuguese | `udlex-dict-por` | CC-BY-SA-4.0 | test | 98.63 | 70.30 | 25,597 | UD_Portuguese-GSD | 9.14 |
+| pro | Old Occitan | `udlex-dict-pro` | CC-BY-SA-4.0 | test | 94.18 | 45.07 | 9,330 | UD_Old_Occitan-CronOc | 0.51 |
+| pst | Pashto | `udlex-dict-pst` | CC-BY-SA-4.0 | 2-fold | 94.75 | 67.66 | 6,859 | UD_Pashto-Sikaram | 0.14 |
+| qaf | Maghrebi Arabic French | `udlex-dict-qaf` | CC-BY-SA-4.0 | test | 52.52 | 21.66 | 2,161 | UD_Maghrebi_Arabic_French-Arabizi | 0.69 |
+| qpm | Pomak | `udlex-dict-qpm-nc` | CC-BY-NC-SA-4.0 | test | 91.63 | 42.92 | 8,797 | UD_Pomak-Philotis | 0.66 |
+| qtd | Turkish German | `udlex-dict-qtd-nc` | CC-BY-NC-SA-4.0 | test | 93.84 | 64.93 | 14,084 | UD_Turkish_German-SAGT | 0.51 |
+| qti | Turkish English | `udlex-dict-qti` | CC-BY-SA-4.0 | 2-fold | 68.25 | 59.64 | 441 | UD_Turkish_English-BUTR | 0.06 |
+| quc | Kiche | `udlex-dict-quc` | CC-BY-SA-4.0 | 2-fold | 93.01 | 57.74 | 9,763 | UD_Kiche-IU | 0.27 |
+| ron | Romanian | `udlex-dict-ron` | CC-BY-SA-4.0 | test | 95.53 | 44.68 | 20,943 | UD_Romanian-Nonstandard | 13.75 |
+| ruc | Ruruuli-Lunyala | `udlex-dict-ruc-nc` | CC-BY-NC-SA-4.0 | 2-fold | 79.63 | 41.44 | 8,082 | UD_Ruuli-RDT | 0.32 |
+| rus | Russian | `udlex-dict-rus` | CC-BY-SA-4.0 | test | 97.37 | 56.08 | 15,334 | UD_Russian-Taiga | 79.08 |
+| sab | Bokota | `udlex-dict-sab` | CC-BY-SA-4.0 | 2-fold | 96.48 | 81.76 | 2,187 | UD_Bokota-ChibErgIS | 0.05 |
+| sah | Yakut | `udlex-dict-sah` | CC-BY-SA-4.0 | 2-fold | 91.26 | 47.08 | 1,453 | UD_Yakut-YKTDT | 0.26 |
+| san | Sanskrit | `udlex-dict-san` | CC-BY-SA-4.0 | test | 95.43 | 25.72 | 19,338 | UD_Sanskrit-Vedic | 11.07 |
+| say | Zaar | `udlex-dict-say` | CC-BY-SA-4.0 | test† | 85.89 | 61.47 | 9,964 | UD_Zaar-Autogramm | 0.26 |
+| sce | Dongxiang | `udlex-dict-sce` | CC-BY-SA-4.0 | 2-fold | 95.51 | 94.05 | 891 | UD_Dongxiang-GDUD | 0.06 |
+| scn | Sicilian | `udlex-dict-scn` | CC-BY-SA-4.0 | 2-fold | 81.22 | 60.07 | 11,204 | UD_Sicilian-STB | 0.57 |
+| sdh | Southern Kurdish | `udlex-dict-sdh` | CC-BY-SA-4.0 | test | 74.24 | 54.55 | 132 | UD_Southern_Kurdish-Garrusi | 0.09 |
+| sga | Old Irish | `udlex-dict-sga` | CC-BY-SA-4.0 | 2-fold | 62.18 | 44.08 | 431 | UD_Old_Irish-DipWBG | 0.29 |
+| sin | Sinhala | `udlex-dict-sin` | CC-BY-SA-4.0 | 2-fold | 74.86 | 58.70 | 879 | UD_Sinhala-STB | 0.18 |
+| sjo | Xibe | `udlex-dict-sjo-nc` | CC-BY-NC-SA-4.0 | 2-fold | 97.39 | 79.81 | 15,395 | UD_Xibe-XDT | 0.24 |
+| slk | Slovak | `udlex-dict-slk` | CC-BY-SA-4.0 | test | 96.18 | 44.59 | 12,702 | UD_Slovak-SNK | 14.02 |
+| slv | Slovenian | `udlex-dict-slv` | CC-BY-SA-4.0 | test | 98.07 | 49.89 | 25,407 | UD_Slovenian-SSJ | 33.95 |
+| sme | Northern Sami | `udlex-dict-sme` | CC-BY-SA-4.0 | test† | 93.01 | 47.55 | 9,927 | UD_North_Sami-Giella | 11.53 |
+| sms | Skolt Sami | `udlex-dict-sms` | CC-BY-SA-4.0 | test† | 70.28 | 55.11 | 2,954 | UD_Skolt_Sami-Giellagas | 0.12 |
+| snd | Sindhi | `udlex-dict-snd` | CC-BY-SA-4.0 | test | 97.59 | 76.40 | 10,957 | UD_Sindhi-Isra | 0.63 |
+| spa | Spanish | `udlex-dict-spa` | CC-BY-SA-4.0 | test | 98.67 | 68.89 | 53,584 | UD_Spanish-AnCora | 21.54 |
 | sqi | Albanian | `udlex-dict-sqi` | CC-BY-SA-4.0 | test | 87.60 | 64.96 | 371 | UD_Albanian-STAF | 1.01 |
-| srd | Sardinian | `udlex-dict-srd-nc` | CC-BY-NC-SA-4.0 | 2-fold | 87.25 | 57.10 | 7,921 | UD_Sardinian-ContSar | 0.17 |
-| srp | Serbian | `udlex-dict-srp` | CC-BY-SA-4.0 | test | 97.48 | 47.54 | 11,410 | UD_Serbian-SET | 49.32 |
-| swe | Swedish | `udlex-dict-swe` | CC-BY-SA-4.0 | test | 97.81 | 61.69 | 20,371 | UD_Swedish-Talbanken | 12.57 |
+| srd | Sardinian | `udlex-dict-srd-nc` | CC-BY-NC-SA-4.0 | 2-fold | 87.48 | 57.10 | 7,921 | UD_Sardinian-ContSar | 0.18 |
+| srp | Serbian | `udlex-dict-srp` | CC-BY-SA-4.0 | test | 97.82 | 47.54 | 11,410 | UD_Serbian-SET | 54.39 |
+| swe | Swedish | `udlex-dict-swe` | CC-BY-SA-4.0 | test | 98.24 | 61.69 | 20,371 | UD_Swedish-Talbanken | 15.47 |
 | swl | Swedish Sign Language | `udlex-dict-swl` | CC-BY-SA-4.0 | — | — | — | — | — | 0.01 |
-| tam | Tamil | `udlex-dict-tam-nc` | CC-BY-NC-SA-4.0 | test | 93.06 | 48.72 | 1,989 | UD_Tamil-TTB | 3.96 |
-| tat | Tatar | `udlex-dict-tat` | CC-BY-SA-4.0 | 2-fold | 80.48 | 52.58 | 2,269 | UD_Tatar-NMCTT | 4.35 |
+| tam | Tamil | `udlex-dict-tam-nc` | CC-BY-NC-SA-4.0 | test | 94.57 | 48.72 | 1,989 | UD_Tamil-TTB | 4.40 |
+| tat | Tatar | `udlex-dict-tat` | CC-BY-SA-4.0 | 2-fold | 86.29 | 52.58 | 2,269 | UD_Tatar-NMCTT | 4.47 |
 | tel | Telugu | `udlex-dict-tel` | CC-BY-SA-4.0 | — | — | — | — | — | 0.39 |
-| tgl | Tagalog | `udlex-dict-tgl` | CC-BY-SA-4.0 | 2-fold | 90.87 | 72.34 | 734 | UD_Tagalog-TRG | 1.12 |
+| tgl | Tagalog | `udlex-dict-tgl` | CC-BY-SA-4.0 | 2-fold | 92.10 | 72.34 | 734 | UD_Tagalog-TRG | 1.34 |
 | tha | Thai | `udlex-dict-tha` | CC-BY-SA-3.0 | 2-fold | 99.97 | 99.94 | 22,326 | UD_Thai-PUD | 0.13 |
-| tir | Tigrinya | `udlex-dict-tir` | CC-BY-SA-4.0 | 2-fold | 87.55 | 76.85 | 1,598 | UD_Tigrinya-TiTB | 0.07 |
-| tpn | Tupinamba | `udlex-dict-tpn` | CC-BY-SA-4.0 | 2-fold | 67.19 | 50.01 | 4,291 | UD_Tupinamba-TuDeT | 0.13 |
-| tsn | Tswana | `udlex-dict-tsn` | CC-BY-SA-4.0 | 2-fold | 82.35 | 70.76 | 578 | UD_Tswana-Popapolelo | 0.04 |
+| tir | Tigrinya | `udlex-dict-tir` | CC-BY-SA-4.0 | 2-fold | 87.80 | 76.85 | 1,598 | UD_Tigrinya-TiTB | 0.12 |
+| tpn | Tupinamba | `udlex-dict-tpn` | CC-BY-SA-4.0 | 2-fold | 74.32 | 50.01 | 4,291 | UD_Tupinamba-TuDeT | 0.24 |
+| tsn | Tswana | `udlex-dict-tsn` | CC-BY-SA-4.0 | 2-fold | 84.26 | 70.76 | 578 | UD_Tswana-Popapolelo | 0.06 |
 | tuk | Turkmen | `udlex-dict-tuk` | CC-BY-SA-4.0 | — | — | — | — | — | 0.31 |
-| tur | Turkish | `udlex-dict-tur` | CC-BY-SA-4.0 | test | 92.85 | 52.37 | 9,904 | UD_Turkish-Penn | 33.34 |
+| tur | Turkish | `udlex-dict-tur` | CC-BY-SA-4.0 | test | 93.08 | 52.37 | 9,904 | UD_Turkish-Penn | 2.22 |
 | txg | Tangut | `udlex-dict-txg` | CC-BY-SA-4.0 | 2-fold | 99.93 | 99.95 | 13,838 | UD_Tangut-MiCA | 0.06 |
-| ude | Udihe | `udlex-dict-ude` | CC-BY-SA-4.0 | 2-fold | 64.62 | 43.48 | 506 | UD_Udihe-GDUD | 0.04 |
-| uig | Uyghur | `udlex-dict-uig` | CC-BY-SA-4.0 | test | 96.96 | 64.08 | 7,573 | UD_Uyghur-UDT | 2.05 |
-| ukr | Ukrainian | `udlex-dict-ukr-nc` | CC-BY-NC-SA-4.0 | test | 96.97 | 53.95 | 16,075 | UD_Ukrainian-IU | 7.98 |
-| ulc | Ulch | `udlex-dict-ulc` | CC-BY-SA-4.0 | 2-fold | 76.29 | 29.74 | 232 | UD_Ulch-GDUD | 0.02 |
-| urb | Kaapor | `udlex-dict-urb` | CC-BY-SA-4.0 | 2-fold | 72.78 | 59.60 | 349 | UD_Kaapor-TuDeT | 0.02 |
-| urd | Urdu | `udlex-dict-urd-nc` | CC-BY-NC-SA-4.0 | test | 94.63 | 75.02 | 14,537 | UD_Urdu-UDTB | 0.52 |
-| usp | Uspanteko | `udlex-dict-usp` | CC-BY-SA-4.0 | 2-fold | 99.80 | 85.29 | 12,902 | UD_Uspanteko-MesoTree | 0.07 |
-| uzb | Uzbek | `udlex-dict-uzb` | CC-BY-SA-4.0 | test† | 87.73 | 56.20 | 2,128 | UD_Uzbek-UzUDT | 5.21 |
-| vep | Veps (Vepsian) | `udlex-dict-vep` | CC-BY-SA-4.0 | 2-fold | 90.18 | 45.05 | 1,303 | UD_Veps-VWT | 5.69 |
-| vie | Vietnamese | `udlex-dict-vie` | CC-BY-SA-4.0 | test | 98.90 | 93.00 | 11,638 | UD_Vietnamese-VTB | 0.14 |
-| wbp | Warlpiri | `udlex-dict-wbp` | CC-BY-SA-4.0 | 2-fold | 84.76 | 37.46 | 315 | UD_Warlpiri-UFAL | 0.02 |
-| wol | Wolof | `udlex-dict-wol` | CC-BY-SA-4.0 | test | 94.81 | 73.16 | 10,403 | UD_Wolof-WTB | 0.15 |
+| ude | Udihe | `udlex-dict-ude` | CC-BY-SA-4.0 | 2-fold | 69.57 | 43.48 | 506 | UD_Udihe-GDUD | 0.07 |
+| uig | Uyghur | `udlex-dict-uig` | CC-BY-SA-4.0 | test | 97.73 | 64.08 | 7,573 | UD_Uyghur-UDT | 2.50 |
+| ukr | Ukrainian | `udlex-dict-ukr-nc` | CC-BY-NC-SA-4.0 | test | 97.51 | 53.95 | 16,075 | UD_Ukrainian-IU | 10.60 |
+| ulc | Ulch | `udlex-dict-ulc` | CC-BY-SA-4.0 | 2-fold | 81.03 | 29.74 | 232 | UD_Ulch-GDUD | 0.04 |
+| urb | Kaapor | `udlex-dict-urb` | CC-BY-SA-4.0 | 2-fold | 71.06 | 59.60 | 349 | UD_Kaapor-TuDeT | 0.04 |
+| urd | Urdu | `udlex-dict-urd-nc` | CC-BY-NC-SA-4.0 | test | 97.04 | 75.02 | 14,537 | UD_Urdu-UDTB | 1.35 |
+| usp | Uspanteko | `udlex-dict-usp` | CC-BY-SA-4.0 | 2-fold | 99.82 | 85.29 | 12,902 | UD_Uspanteko-MesoTree | 0.21 |
+| uzb | Uzbek | `udlex-dict-uzb` | CC-BY-SA-4.0 | test† | 89.24 | 56.20 | 2,128 | UD_Uzbek-UzUDT | 5.48 |
+| vep | Veps (Vepsian) | `udlex-dict-vep` | CC-BY-SA-4.0 | 2-fold | 89.56 | 45.05 | 1,303 | UD_Veps-VWT | 5.94 |
+| vie | Vietnamese | `udlex-dict-vie` | CC-BY-SA-4.0 | test | 98.43 | 93.00 | 11,638 | UD_Vietnamese-VTB | 0.52 |
+| wbp | Warlpiri | `udlex-dict-wbp` | CC-BY-SA-4.0 | 2-fold | 90.48 | 37.46 | 315 | UD_Warlpiri-UFAL | 0.03 |
+| wol | Wolof | `udlex-dict-wol` | CC-BY-SA-4.0 | test | 95.39 | 73.16 | 10,403 | UD_Wolof-WTB | 0.50 |
 | wuu | Shanghainese (Wu Chinese) | `udlex-dict-wuu` | CC-BY-SA-4.0 | test | 100.00 | 100.00 | 874 | UD_Shanghainese-ShUD | 0.05 |
-| xal | Kalmyk | `udlex-dict-xal` | CC-BY-SA-4.0 | 2-fold | 65.29 | 38.22 | 484 | UD_Kalmyk-GDUD | 0.07 |
-| xav | Xavante | `udlex-dict-xav` | CC-BY-SA-4.0 | 2-fold | 89.54 | 75.28 | 2,180 | UD_Xavante-XDT | 0.03 |
-| xcl | Classical Armenian | `udlex-dict-xcl-nc` | CC-BY-NC-SA-4.0 | test | 98.79 | 61.19 | 11,166 | UD_Classical_Armenian-CAVaL | 1.20 |
-| xnr | Kangri | `udlex-dict-xnr` | CC-BY-SA-4.0 | 2-fold | 83.05 | 67.30 | 2,514 | UD_Kangri-KDTB | 0.03 |
-| xpg | Phrygian | `udlex-dict-xpg` | CC-BY-SA-4.0 | 2-fold | 70.63 | 36.81 | 2,016 | UD_Phrygian-KUL | 0.08 |
-| xum | Umbrian | `udlex-dict-xum` | CC-BY-SA-4.0 | 2-fold | 89.58 | 44.79 | 96 | UD_Umbrian-IKUVINA | 0.02 |
-| yid | Yiddish | `udlex-dict-yid` | CC-BY-SA-4.0 | test | 94.24 | 67.64 | 9,955 | UD_Yiddish-YiTB | 0.43 |
-| yor | Yoruba | `udlex-dict-yor` | CC-BY-SA-4.0 | 2-fold | 96.45 | 91.08 | 8,236 | UD_Yoruba-YTB | 0.13 |
-| yrk | Nenets | `udlex-dict-yrk` | CC-BY-SA-4.0 | 2-fold | 76.63 | 51.46 | 1,271 | UD_Nenets-Tundra | 0.09 |
-| yrl | Nheengatu | `udlex-dict-yrl-nc` | CC-BY-NC-SA-4.0 | test† | 95.94 | 68.37 | 9,860 | UD_Nheengatu-CompLin | 0.13 |
-| yue | Cantonese | `udlex-dict-yue` | CC-BY-SA-4.0 | 2-fold | 99.73 | 97.95 | 13,768 | UD_Cantonese-HK | 0.11 |
-| zza | Zazaki | `udlex-dict-zza` | CC-BY-SA-4.0 | test | 85.94 | 60.24 | 249 | UD_Zazaki-ZSD | 0.17 |
+| xal | Kalmyk | `udlex-dict-xal` | CC-BY-SA-4.0 | 2-fold | 69.83 | 38.22 | 484 | UD_Kalmyk-GDUD | 0.11 |
+| xav | Xavante | `udlex-dict-xav` | CC-BY-SA-4.0 | 2-fold | 90.78 | 75.28 | 2,180 | UD_Xavante-XDT | 0.07 |
+| xcl | Classical Armenian | `udlex-dict-xcl-nc` | CC-BY-NC-SA-4.0 | test | 98.84 | 61.19 | 11,166 | UD_Classical_Armenian-CAVaL | 1.22 |
+| xnr | Kangri | `udlex-dict-xnr` | CC-BY-SA-4.0 | 2-fold | 82.62 | 67.30 | 2,514 | UD_Kangri-KDTB | 0.04 |
+| xpg | Phrygian | `udlex-dict-xpg` | CC-BY-SA-4.0 | 2-fold | 71.38 | 36.81 | 2,016 | UD_Phrygian-KUL | 0.15 |
+| xum | Umbrian | `udlex-dict-xum` | CC-BY-SA-4.0 | 2-fold | 89.58 | 44.79 | 96 | UD_Umbrian-IKUVINA | 0.03 |
+| yid | Yiddish | `udlex-dict-yid` | CC-BY-SA-4.0 | test | 94.41 | 67.64 | 9,955 | UD_Yiddish-YiTB | 0.45 |
+| yor | Yoruba | `udlex-dict-yor` | CC-BY-SA-4.0 | 2-fold | 97.52 | 91.08 | 8,236 | UD_Yoruba-YTB | 0.14 |
+| yrk | Nenets | `udlex-dict-yrk` | CC-BY-SA-4.0 | 2-fold | 77.18 | 51.46 | 1,271 | UD_Nenets-Tundra | 0.14 |
+| yrl | Nheengatu | `udlex-dict-yrl-nc` | CC-BY-NC-SA-4.0 | test† | 98.46 | 68.37 | 9,860 | UD_Nheengatu-CompLin | 0.26 |
+| yue | Cantonese | `udlex-dict-yue` | CC-BY-SA-4.0 | 2-fold | 99.76 | 97.95 | 13,768 | UD_Cantonese-HK | 0.24 |
+| zza | Zazaki | `udlex-dict-zza` | CC-BY-SA-4.0 | test | 86.35 | 60.24 | 249 | UD_Zazaki-ZSD | 0.30 |

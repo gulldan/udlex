@@ -1267,7 +1267,7 @@ fn guess<T: Tables + ?Sized>(
     options: Options,
 ) -> Option<String> {
     if let Some(guesser) = tables.guesser() {
-        return guesser.guess(token, lowered, sentence_initial);
+        return guesser.guess(token, lowered, sentence_initial, None);
     }
     let max_suffix = tables.max_suffix();
     // Most words open with a lowercase letter, which is quicker to look up.
