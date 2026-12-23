@@ -263,31 +263,36 @@ on one core of a Ryzen 9 7950X.
 ### Changed: dictionaries
 
 - On the official test texts of 103 languages the average accuracy rises from
-  89.85 % to 91.32 %, and on the 109 languages scored in two halves from
-  73.87 % to 80.43 %. 193 languages get better answers and 10 worse ones:
-  Gujarati loses 3.9 points, Amharic 1.0, Evenki and Ligurian 0.8, the others
-  less than 0.3.
-- These 27 packages returned every word unchanged and answer now: abq ajp aqz bgs
-  brh ckb dta fao fsl guj gwi hac hit mnc mon myu nep ori qti sce sin tha tir txg
-  wuu xal yrk.
+  89.85 % to 92.35 %, and on the 109 languages scored in two halves from
+  73.87 % to 82.31 %. 195 languages get better answers and 9 worse ones: Latgalian
+  loses 3.5 points, Macedonian 3.1, Guarani 2.1 and Livvi 1.4, all on test texts
+  of 170 to 1,500 words, the others less than 0.3.
+- On the languages that both cover, udlex is now ahead of Stanza by 0.5 points,
+  and on the median language level with UDPipe 2; both were ahead of 1.0.0.
+- These 25 packages returned every word unchanged and answer now: abq ajp aqz bgs
+  brh ckb dta fao fsl guj gwi hac hit mnc mon myu nep ori qti sce sin tha tir xal
+  yrk. Those of Tangut and Wu (txg, wuu) still return the words of their test
+  texts, whose lemmas are the words themselves.
 - These 49 packages came without their dictionaries and hold them now: abk akk aln
   apu arh arr axm azz bam bho bor ceb che cop cpg ctn cux dar eme ess gld gub gun
   hau hbo kas lzh lzz mal nds nhi oge orv ota pay pcm peh pka ruc san say sdh tpn
   ude usp xav xnr yor yue. Vietnamese comes without its own, because its
   development text is answered better so.
-- 203 packages have suffix rules for unknown words instead of 131, now also those
-  of English, German, French, Spanish and Russian.
-- With the same engine, lookups in the new packages take 13 % longer on average,
-  and several times as long where a package had next to nothing to look up. The
-  new engine with the new packages takes 0.80 of the time of 1.0.1 with the
-  1.0.0 packages for batches of 256 from Python, and 1.09 for one word at a time
-  (geometric means over 212 languages).
+- 211 packages guess unknown words instead of 131, now also those of English,
+  German, French, Spanish and Russian: 189 with the learned model, 22 with suffix
+  rules. 161 packages choose by the neighbours.
+- The learned models take time. With the new packages, a text that udlex has not
+  seen takes 2.3 times as long as with 1.0.1 and its packages, and more than five
+  times in a few languages with many unknown words, such as Ancient Hebrew. udlex
+  keeps the last guesses of a language, in a few megabytes at most: a text seen
+  before takes 1.2 times as long, and one word at a time as long as with 1.0.1
+  (geometric means over 212 languages, from Python in batches of 256).
 - The suffix rules guess better too: a rare suffix follows the next shorter one, a
   guess that is a known lemma goes before a likelier one, and unknown names and
   acronyms keep their capitals more often (Estonian ETF, not Etf).
 - A word that the training text uses as a lemma is answered with itself, unless
   the text gives that form another lemma.
-- Versions 1.0.0 and 1.0.1 open the new packages too, but reach 90.80 % on the
+- Versions 1.0.0 and 1.0.1 open the new packages too, but reach 90.86 % on the
   103 languages: they use only the first rule of a suffix.
 - A word table on its own teaches only suffix rules that lead to a lemma of a
   table; all other words come back unchanged. Pass a training text to get more.

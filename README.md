@@ -114,8 +114,8 @@ Exact lemma match on the gold tokens of Universal Dependencies 2.19
 
 | Languages | Scored on | udlex, macro % | Copy, % |
 | --- | --- | ---: | ---: |
-| 103 | official test split | 91.32 | 58.41 |
-| 109 | two-fold estimate (no separate test data) | 80.43 | 57.54 |
+| 103 | official test split | 92.35 | 58.41 |
+| 109 | two-fold estimate (no separate test data) | 82.31 | 57.54 |
 | 12 | no gold lemmas: unmeasured | — | — |
 
 Against other lemmatizers on identical test words (from
@@ -126,27 +126,34 @@ each other.
 
 | System | Languages | System, % | udlex, % |
 | --- | ---: | ---: | ---: |
-| Stanza | 65 | 95.32 | 94.72 |
-| UDPipe 2 | 77 | 94.48 | 94.28 |
-| Trankit | 46 | 91.32 | 95.25 |
-| UDPipe 1 | 44 | 91.36 | 95.93 |
-| simplemma | 33 | 90.75 | 95.90 |
-| spaCy sm | 17 | 89.55 | 96.21 |
-| spaCy lg | 17 | 90.63 | 96.21 |
-| spaCy trf | 7 | 93.98 | 97.80 |
-| LemmaGen3 | 16 | 82.27 | 96.80 |
-| CoreNLP | 1 | 96.37 | 98.26 |
+| Stanza | 65 | 95.32 | 95.79 |
+| UDPipe 2 | 77 | 94.48 | 95.45 |
+| Trankit | 46 | 91.32 | 96.19 |
+| UDPipe 1 | 44 | 91.36 | 97.02 |
+| simplemma | 33 | 90.75 | 96.88 |
+| spaCy sm | 17 | 89.55 | 97.04 |
+| spaCy lg | 17 | 90.63 | 97.04 |
+| spaCy trf | 7 | 93.98 | 98.22 |
+| LemmaGen3 | 16 | 82.27 | 97.58 |
+| CoreNLP | 1 | 96.37 | 98.47 |
 
-Stanza is more accurate than udlex by 0.6 points and UDPipe 2 by 0.2: they are
-neural models that see the whole sentence and its part-of-speech tags. udlex is
-ahead of the other systems on average.
+udlex is ahead of every system on average, also of the neural ones that see the
+whole sentence. It beats Stanza by 0.5 points and on 42 of 65 languages. UDPipe 2
+is level with it on the median language and better on 41 of 77; the average is 1.0
+points in favour of udlex because of a few languages, Uzbek above all, and 0.3
+without Uzbek and Zaar. udlex is furthest behind both on Korean, by 5 points. The
+packages learn from the training and the development texts.
 
 ## Speed and memory
 
-These figures are of udlex 1.0.0 with its packages. Against 1.0.1 with those
-packages, udlex 1.1.0 with the new ones takes 0.80 of the time from Python for
-batches of 256 words and 1.09 for one word at a time (geometric means over 212
-languages); the packages look more up than before.
+These figures are of udlex 1.0.0 with its packages. udlex 1.1.0 pays for its
+accuracy with time: from Python, a text that it has not seen takes 2.3 times as
+long as with 1.0.1, and one that it has just seen 1.2 times, because it keeps its
+last guesses (geometric means over 212 languages, batches of 256 words). On the
+44 languages shared with simplemma, which keeps its answers too, a word takes
+0.45 µs against 8.7 µs on the first pass over a text and 0.11 µs against 0.17 µs
+on later ones; simplemma is faster only on later passes over Latvian and Ancient
+Greek.
 
 All systems were timed on one AMD Ryzen 9 7950X (16 cores) with an RTX 4090,
 on the pre-tokenized UD 2.19 test sentences of every language each system
@@ -191,7 +198,7 @@ the receipts are in
   `lemma` at none. With `upos=`, the part of speech that you pass decides;
   `context=False` gives a form the same lemma everywhere.
 - **Unknown words** are guessed by how the words of the treebank and of the
-  dictionaries begin and end, if the package has learned to. 21 of the 224
+  dictionaries begin and end, if the package has learned to. 13 of the 224
   packages have not, and return an unknown word unchanged. `use_rules=False`
   (`--lookup-only` on the command line) turns guessing off.
 - **Accuracy varies by language**, from near 100 % to under 50 %; check the
@@ -199,9 +206,9 @@ the receipts are in
   before relying on a language. For the 109 languages without separate test
   data the accuracy is a two-fold estimate, mostly on small treebanks, and 12
   languages have no gold lemmas at all.
-- **A few dictionaries are large.** Half of the downloads are under 0.23 MB, but
-  Finnish is 373 MB and takes 956 MB on disk; Russian takes 245 MB, Polish 181 MB
-  and Serbian 141 MB. Opening a dictionary reads all of it. This memory is file cache:
+- **A few dictionaries are large.** Half of the downloads are under 0.4 MB, but
+  Finnish is 392 MB and takes 1,005 MB on disk; Russian takes 275 MB, Polish
+  202 MB and Serbian 155 MB. Opening a dictionary reads all of it. This memory is file cache:
   processes share it, and when the system runs short it takes the cache back and
   lookups get slower. The language table lists the size of every download.
 - **Partly exploratory scores.** For languages without an official dev split,
