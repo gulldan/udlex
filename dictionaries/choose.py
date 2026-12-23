@@ -434,6 +434,7 @@ def build(
         language=row["language"],
         iso639_3=row["iso639_3"],
         context_keys=train is not None,
+        guesser=train is not None,
         **options,
     )
 

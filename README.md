@@ -4,7 +4,7 @@
 
 udlex is a dictionary lemmatizer. It looks up each token in compiled tables
 learned from Universal Dependencies treebanks and open dictionaries; most packages
-also guess unknown words from suffix rules. The core is Rust; the package adds
+also guess unknown words by their letters. The core is Rust; the package adds
 Python bindings and a command line, and the same core builds as a C library.
 There is no neural network: nothing to run on a GPU, and the answers are
 deterministic.
@@ -186,16 +186,14 @@ the receipts are in
 
 - **Tokens in, lemmas out.** There is no tokenizer, sentence splitter or
   tagger. Split the text first.
-- **No context by default.** Each token gets one lemma, whatever the sentence.
-  A form with several possible lemmas (English *saw*: *see* or *saw*) always
-  gets the same one. This is the main gap to Stanza and UDPipe 2. With
-  `context=True`, `lemmatize` settles part of these forms by the previous and
-  the next word; with `upos=`, by the part of speech you pass.
-- **Unknown words** are guessed from suffix rules learned from the treebank, if
-  the package has rules: `udlex languages` then shows the mode `full` or `rules`.
-  21 of the 224 packages have none, Arabic and Chinese among them, and return an
-  unknown word unchanged. A guess is weaker than a neural model;
-  `use_rules=False` (`--lookup-only` on the command line) turns guessing off.
+- **Little context.** For a form with several possible lemmas (English *saw*:
+  *see* or *saw*) `lemmatize` looks at the previous and the next word only, and
+  `lemma` at none. With `upos=`, the part of speech that you pass decides;
+  `context=False` gives a form the same lemma everywhere.
+- **Unknown words** are guessed by how the words of the treebank and of the
+  dictionaries begin and end, if the package has learned to. 21 of the 224
+  packages have not, and return an unknown word unchanged. `use_rules=False`
+  (`--lookup-only` on the command line) turns guessing off.
 - **Accuracy varies by language**, from near 100 % to under 50 %; check the
   [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md)
   before relying on a language. For the 109 languages without separate test

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use super::runtime::put;
 use super::{Error, Lexicon, Meta, Result};
 use crate::probe::{self, Options};
 use crate::{UserDictionary, UserDictionaryMeta};
@@ -169,7 +170,9 @@ impl LayeredLexicon {
         next: Option<&str>,
     ) -> probe::Answer<'a> {
         let answer = self.lemma_with_info(token, sentence_initial, options);
-        probe::in_context(&self.base, answer, token, upos, previous, next)
+        let answer = probe::in_context(&self.base, answer, token, upos, previous, next);
+        self.base
+            .answer_beside(answer, token, sentence_initial, previous, next)
     }
 
     /// Canonicalize an already-delimited span and retain provenance.
@@ -224,10 +227,18 @@ impl LayeredLexicon {
         probe::answered_with_user(&self.base, &self.user, token, sentence_initial, options)
     }
 
-    /// Lemmatize one sentence.
+    /// See [`Lexicon::lemmatize`]; the neighbours override no user entry.
     #[must_use]
     pub fn lemmatize<'a>(&'a self, tokens: &[&'a str]) -> Vec<Cow<'a, str>> {
-        self.lemmatize_with(tokens, |index| (index == 0, Options::default()))
+        let row = |index| (index == 0, Options::default());
+        let mut lemmas = self.lemmatize_with(tokens, row);
+        self.base.choose_beside(
+            tokens,
+            |index| index == 0,
+            |index, token| self.lemma_with_info(token, index == 0, Options::default()),
+            |index, answer| put(&mut lemmas, index, answer.lemma),
+        );
+        lemmas
     }
 
     /// See [`Lexicon::lemmatize_with`].
@@ -253,11 +264,22 @@ impl LayeredLexicon {
     /// Lemmatize one sentence with provenance and one probe per token.
     #[must_use]
     pub fn lemmatize_with_info<'a>(&'a self, tokens: &[&'a str]) -> Vec<probe::Answer<'a>> {
-        tokens
+        let mut answers: Vec<_> = tokens
             .iter()
             .enumerate()
             .map(|(index, token)| self.lemma_with_info(token, index == 0, Options::default()))
-            .collect()
+            .collect();
+        self.base.choose_beside(
+            tokens,
+            |index| index == 0,
+            |index, token| self.lemma_with_info(token, index == 0, Options::default()),
+            |index, answer| {
+                if let Some(place) = answers.get_mut(index) {
+                    *place = answer;
+                }
+            },
+        );
+        answers
     }
 }
 
@@ -364,6 +386,22 @@ impl RuntimeLexicon {
             Self::Base(base) => base.lemmatize_with(tokens, row),
             Self::Layered(layered) => layered.lemmatize_with(tokens, row),
         }
+    }
+
+    /// Calls `put` with every answer that the neighbours change.
+    #[cfg(feature = "python")]
+    pub(crate) fn choose_beside<'a>(
+        &'a self,
+        tokens: &[&'a str],
+        row: impl Fn(usize) -> (bool, Options),
+        put: impl FnMut(usize, probe::Answer<'a>),
+    ) {
+        let ask = |index, token| {
+            let (sentence_initial, options) = row(index);
+            self.lemma_with_info(token, sentence_initial, options)
+        };
+        self.base()
+            .choose_beside(tokens, |index| row(index).0, ask, put);
     }
 
     /// See [`Lexicon::lemma_with_info`].

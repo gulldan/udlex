@@ -25,6 +25,7 @@ fn spec<'a>(destination: &'a Path, name: &'a str) -> Spec<'a> {
         token_case: None,
         lemma_adapter: false,
         context_keys: true,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     }

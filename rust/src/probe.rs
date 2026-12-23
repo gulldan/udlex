@@ -6,6 +6,8 @@
 use std::borrow::Cow;
 
 use crate::format::SpanMultiword;
+use crate::guesser::Guesser;
+use crate::neighbours::Neighbours;
 use crate::normalization::{Casing, into_nfc, is_plain, joins_backwards, nfc};
 use crate::rule::{CaseKey, MAX_FURTHER_RULES, Rule, ranked_bucket};
 
@@ -320,6 +322,14 @@ pub trait Tables {
         let _ = key;
         None
     }
+    /// Guesses for the words outside the tables, in place of the rules.
+    fn guesser(&self) -> Option<&Guesser> {
+        None
+    }
+    /// Chooses between the lemmas of ambiguous corpus words by the words beside.
+    fn neighbours(&self) -> Option<&Neighbours> {
+        None
+    }
     /// Whether no table holds anything.
     fn is_empty(&self) -> bool;
     /// Whether every non-entity lookup/rule stage is empty.
@@ -409,6 +419,13 @@ impl<T: Tables + ?Sized, const KIND: u8> Tables for View<T, KIND> {
     }
     fn has_phrases(&self) -> bool {
         self.0.has_phrases()
+    }
+
+    fn guesser(&self) -> Option<&Guesser> {
+        self.0.guesser()
+    }
+    fn neighbours(&self) -> Option<&Neighbours> {
+        self.0.neighbours()
     }
     fn phrase(&self, key: &str) -> Option<Cow<'_, str>> {
         self.0.phrase(key)
@@ -741,6 +758,44 @@ pub fn in_context<'a, T: Tables + ?Sized>(
                 source: Source::Context,
             };
         }
+    }
+    answer
+}
+
+/// The lemma that the words beside an ambiguous one choose over its usual one.
+pub fn chosen_beside<'a, 'w, T: Tables + ?Sized>(
+    tables: &'a T,
+    token: &str,
+    beside: impl FnOnce() -> (&'w str, &'w str),
+) -> Option<&'a str> {
+    let model = tables.neighbours()?;
+    let casing = tables.casing();
+    let form = model.form(token).or_else(|| {
+        if is_plain(token, casing) {
+            return None;
+        }
+        model.form(&spelling::stored(tables, nfc(token)))
+    })?;
+    let (previous, next) = beside();
+    let stored = |word| spelling::stored(tables, context_word(word, casing));
+    model.lemma(form, &stored(previous), &stored(next))
+}
+
+/// An answer with the lemma that [`chosen_beside`] gave. It yields to a user's
+/// entry, a name and every other answer than that of the corpus table.
+pub fn replaced<'a>(
+    mut answer: Answer<'a>,
+    lemma: &'a str,
+    token: &str,
+    sentence_initial: bool,
+    surface_casing: Option<Casing>,
+) -> Answer<'a> {
+    if matches!(answer.source, Source::Exact | Source::ExactLower) {
+        answer.lemma = Cow::Borrowed(lemma);
+        if let Some(casing) = surface_casing {
+            recase_surface(&mut answer, token, sentence_initial, casing);
+        }
+        answer.source = Source::Context;
     }
     answer
 }
@@ -1207,6 +1262,9 @@ fn guess<T: Tables + ?Sized>(
     sentence_initial: bool,
     options: Options,
 ) -> Option<String> {
+    if let Some(guesser) = tables.guesser() {
+        return guesser.guess(token, lowered, sentence_initial);
+    }
     let max_suffix = tables.max_suffix();
     // Most words open with a lowercase letter, which is quicker to look up.
     let letter = |character: char| character.is_lowercase() || character.is_alphabetic();

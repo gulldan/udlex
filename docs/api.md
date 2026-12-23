@@ -20,7 +20,7 @@ expose a subset.
 
 Options of `load`:
 
-- `use_rules=True`: guess unknown words from suffix rules, if the package has them
+- `use_rules=True`: guess unknown words, if the package has learned to
   (variant `full` or `rules`). `False` returns such words unchanged.
 - `use_external=True`: consult the merged dictionary table for forms the
   treebank tables do not cover.
@@ -38,8 +38,8 @@ cannot be opened or was written by an incompatible version.
 
 | Method | Input | Returns |
 | --- | --- | --- |
-| `lemmatize(tokens, *, sentence_initial=None, info=False)` | one or more sentences as a token list | a lemma per token |
-| `lemmatize_many(sentences, *, info=False)` | a list of token lists | a list of lemma lists; from 128 tokens on, the GIL is released during lookups |
+| `lemmatize(tokens, *, sentence_initial=None, info=False, context=None)` | one or more sentences as a token list | a lemma per token |
+| `lemmatize_many(sentences, *, info=False, context=None)` | a list of token lists | a list of lemma lists; from 128 tokens on, the GIL is released during lookups |
 | `lemma(token, *, sentence_initial=False, info=False)` | one token | its lemma |
 | `knows(token)` | one token | whether a table (not a rule) answers it |
 | `lemma_span(mention, start=0, end=None, *, separators=None)` | an entity mention as text or tokens | its canonical form |
@@ -54,9 +54,11 @@ Shared arguments:
 - `protected` and `entities` (per-token masks for `lemmatize`; `protected`
   and `entity` flags for `lemma`): return a token unchanged, or look it up only
   in the entity table.
-- `upos` and `context` on `lemmatize` pick between the lemmas of an ambiguous
-  form by part of speech or neighbours. They only affect dictionaries built
-  with context keys; the packages up to 1.0.1 are built without them.
+- `context`: the previous and the next word choose between the lemmas of an
+  ambiguous form where the dictionary has learned it, as the packages from 1.1.0
+  on have. `context=False` gives every token the lemma it has by itself, as
+  `lemma` does.
+- `upos` on `lemmatize`: a part of speech per token, which then chooses first.
 
 A `str` passed as `tokens` is refused with `TypeError` instead of being read
 as characters. A lemma spelled like its token is the same string object.
@@ -79,8 +81,9 @@ string for logs.
 | `external`, `external_lower` | the merged dictionary table |
 | `entity`, `entity_lower` | the isolated entity table |
 | `user`, `user_lower` | a user-dictionary override |
-| `phrase`, `composed`, `context` | span patterns, multiword composition, a context key |
-| `rule` | a suffix guess |
+| `context` | treebank vocabulary, chosen by the neighbours or the part of speech |
+| `phrase`, `composed` | span patterns, multiword composition |
+| `rule` | a guess for an unknown word |
 | `identity` | nothing matched; the token is returned |
 | `protected` | the caller asked to keep the token |
 

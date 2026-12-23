@@ -5,10 +5,12 @@
 //! 1. optional isolated entity exact/lower tables;
 //! 2. corpus exact/lower tables;
 //! 3. an offline table merged from dictionaries and analysers;
-//! 4. the longest matching suffix rule — a guess for words never seen;
+//! 4. a guess for words never seen: by the learned guesser, or without one by the
+//!    longest matching suffix rule;
 //! 5. the token itself.
 //!
-//! Every stage is a lookup in a memory-mapped table.
+//! In a sentence the words beside an ambiguous one may then choose another of its
+//! lemmas. Everything is read from memory-mapped files.
 //!
 //! # Example
 //!
@@ -39,7 +41,10 @@
 pub mod format;
 
 #[cfg(feature = "infer")]
+mod guesser;
+#[cfg(feature = "infer")]
 mod lexicon;
+mod neighbours;
 #[cfg(feature = "infer")]
 mod normalization;
 #[cfg(feature = "infer")]
@@ -48,6 +53,8 @@ mod probe;
 mod proofs;
 #[cfg(feature = "infer")]
 mod rule;
+#[cfg(feature = "infer")]
+mod sections;
 #[cfg(feature = "infer")]
 mod secure_fs;
 #[cfg(feature = "infer")]

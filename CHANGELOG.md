@@ -10,6 +10,9 @@ every word unchanged, and 49 more came without their dictionaries.
 
 ### After upgrading
 
+- `lemmatize` and `lemmatize_many` look at the words beside an ambiguous one with
+  the new packages. Where every form must have one lemma, for example for the keys
+  of a search index, pass `context=False` or call `lemma`.
 - Install your languages again, for example `udlex install eng`: a new engine
   goes on using the 1.0.0 packages until you do. They still work.
 - A dictionary that you built without a `dev` split may return every word
@@ -197,6 +200,17 @@ every word unchanged, and 49 more came without their dictionaries.
 
 ### Added
 
+- An ambiguous form gets the lemma that fits the words beside it: *saw* is *see*
+  after *they* and *saw* after *a*. `lemmatize`, `lemmatize_many` and
+  `udlex lemma` do it by default where the package has learned it; the source is
+  then `context`.
+- Unknown words are guessed by a small learned model instead of by the longest
+  suffix alone. It weighs the endings and the beginnings of the word, its
+  capitals, the lemmas that the treebank and the dictionaries know, and the
+  answer of the dictionaries, which it may correct. It is no neural network, and
+  the answers are the same on every machine.
+- `build_lexicon(guesser=True)` learns that model, and `context_keys=True` now
+  also learns the choice by neighbours. With `dev`, each ships only if it helps.
 - `udlex.Lexicon` and `build_lexicon` take `pathlib` paths.
 - `copy.copy` and `copy.deepcopy` of a lexicon return the lexicon itself, so
   scikit-learn can cross-validate with one in a single process (`n_jobs=1`).
@@ -268,7 +282,7 @@ on one core of a Ryzen 9 7950X.
   new engine with the new packages takes 0.80 of the time of 1.0.1 with the
   1.0.0 packages for batches of 256 from Python, and 1.09 for one word at a time
   (geometric means over 212 languages).
-- Unknown words are guessed better: a rare suffix follows the next shorter one, a
+- The suffix rules guess better too: a rare suffix follows the next shorter one, a
   guess that is a known lemma goes before a likelier one, and unknown names and
   acronyms keep their capitals more often (Estonian ETF, not Etf).
 - A word that the training text uses as a lemma is answered with itself, unless
@@ -285,8 +299,8 @@ on one core of a Ryzen 9 7950X.
   - Sanskrit and Gothic get the rows of Wiktionary also in the script of their
     treebanks, and Serbian and Sanskrit hold every word in both of their
     scripts;
-  - packages with a treebank hold context keys, so `context=True` and `upos=`
-    change answers;
+  - packages with a treebank know the parts of speech, so `upos=` changes
+    answers;
   - Northern Sami, Kurmanji, Buryat and Tundra Nenets get all of their entries
     of Wiktionary;
   - Slovenian takes only the spellings of Sloleks and not its transcriptions.

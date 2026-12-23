@@ -1,4 +1,4 @@
-use crate::format::{Candidate, CandidateProfile, SelectionEvidence, SelectionSample};
+use crate::format::{Candidate, CandidateProfile, SelectionEvidence, SelectionSample, neighbours};
 use crate::normalization::nfc;
 use crate::probe::{self, Source};
 use crate::rule::{CaseKey, CaseKey::MidSentenceCapital};
@@ -15,13 +15,16 @@ const CONFIDENCE_GRID: [f64; 8] = [0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 2.0];
 #[must_use]
 pub fn score(view: &View<'_>, gold: &[Graded]) -> Option<Score> {
     let (mut tokens, mut hits, mut copied) = (0_u64, 0_u64, 0_u64);
-    for token in gold {
+    let forms: Vec<&str> = gold.iter().map(|token| &*token.form).collect();
+    let opens = |at: usize| gold.get(at).is_some_and(|token| token.sentence_initial);
+    for (index, token) in gold.iter().enumerate() {
         let Some(lemma) = token.lemma.as_deref() else {
             continue;
         };
         tokens = tokens.saturating_add(1);
         let expected = nfc(lemma);
-        if nfc(&view.lemma(&token.form, token.sentence_initial)) == expected {
+        let beside = || neighbours(&forms, index, opens);
+        if nfc(&view.lemma_beside(&token.form, token.sentence_initial, beside)) == expected {
             hits = hits.saturating_add(1);
         }
         if nfc(&token.form) == expected {

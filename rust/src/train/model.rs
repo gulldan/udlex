@@ -63,7 +63,7 @@ pub struct Pair {
 #[derive(Debug, Default)]
 pub struct Tables {
     /// Language-aware case mapping shared by training and lookup.
-    pub(super) casing: Casing,
+    pub(crate) casing: Casing,
     /// Surface form to lemma, case sensitive.
     pub exact: IndexMap<String, String>,
     /// Lowercased surface form to lemma.

@@ -14,7 +14,11 @@ use super::table::{
     has_footer, measure, validate_tables,
 };
 use super::{CURRENT, Error, GENERATIONS, IDENTITY, PHRASE_CODEC, Result};
+use crate::format::neighbours;
 use crate::format::{LookupTableKind, TokenCase};
+use crate::guesser::Guesser;
+use crate::neighbours::Neighbours;
+use crate::normalization::Casing;
 use crate::probe::{self, Options};
 use crate::rule::Rule;
 use crate::secure_fs::{MapVerifiedError, OpenRegularError, valid_generation_id};
@@ -28,6 +32,8 @@ pub struct Lexicon {
     conventions: probe::SpanConventions,
     /// Answers to the questions the probe asks of the lexicon itself.
     constants: Constants,
+    guesser: Option<Guesser>,
+    neighbours: Option<Neighbours>,
 }
 
 /// What the probe asks about the lexicon rather than about the token,
@@ -35,7 +41,7 @@ pub struct Lexicon {
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // independent facts, not one state
 struct Constants {
-    casing: crate::normalization::Casing,
+    casing: Casing,
     max_suffix: usize,
     empty: bool,
     common_empty: bool,
@@ -47,7 +53,7 @@ impl Constants {
     /// Reads every one of them off the tables that were just opened.
     fn of(tables: &Tables, meta: &Meta) -> Self {
         Self {
-            casing: crate::normalization::Casing::for_language(&meta.iso639_3),
+            casing: Casing::for_language(&meta.iso639_3),
             // Metadata keeps the builder's bound even when no rules shipped.
             max_suffix: if tables.rules.is_some() {
                 meta.max_suffix
@@ -299,7 +305,7 @@ pub(super) fn load_metadata(root: &Path) -> Result<LoadedMetadata> {
 
 /// Streams one file through SHA-256 without materialising it.
 #[cfg(feature = "train")]
-pub(super) fn file_integrity(path: &Path) -> Result<FileIntegrity> {
+pub fn file_integrity(path: &Path) -> Result<FileIntegrity> {
     crate::secure_fs::file_integrity(path)
         .map(|observed| FileIntegrity {
             size: observed.size,
@@ -468,6 +474,29 @@ fn open_rules(directory: &Path, meta: &Meta) -> Result<Option<DoubleArray<Bytes>
     open_trie(&path, bytes).map(Some)
 }
 
+/// The model file that guesses for unknown words.
+pub const GUESSER_FILE: &str = "guesser.bin";
+/// The model file that chooses between lemmas by the neighbouring words.
+pub const NEIGHBOURS_FILE: &str = "neighbours.bin";
+
+/// Loads one model of a lexicon that has it.
+fn open_model<T>(
+    directory: &Path,
+    meta: &Meta,
+    name: &str,
+    open: impl FnOnce(Bytes) -> Option<T>,
+) -> Result<Option<T>> {
+    let Some(expected) = meta.models.get(name) else {
+        return Ok(None);
+    };
+    let path = directory.join(name);
+    let bytes = map_verified_file(&path, expected)?;
+    open(bytes).map(Some).ok_or_else(|| Error::Invalid {
+        path,
+        message: "malformed model".to_owned(),
+    })
+}
+
 /// Wraps embedded bytes as a table.
 fn embedded_table(
     table: LookupTableKind,
@@ -510,6 +539,9 @@ fn embedded_table(
 /// let lexicon = Lexicon::embedded(RUSSIAN)?;
 /// # Ok::<(), udlex_rs::Error>(())
 /// ```
+///
+/// The learned models stay behind: an embedded lexicon guesses by its rules and
+/// looks at no neighbours.
 #[derive(Debug, Clone, Copy)]
 pub struct Embedded {
     /// Contents of the compiled `exact` table.
@@ -597,8 +629,13 @@ impl Lexicon {
 
         let strings = Strings::open(directory, &meta)?;
         validate_tables(directory, &tables, &strings, &meta)?;
+        let constants = Constants::of(&tables, &meta);
         Ok(Self {
-            constants: Constants::of(&tables, &meta),
+            guesser: open_model(directory, &meta, GUESSER_FILE, |bytes| {
+                Guesser::open(bytes, constants.casing)
+            })?,
+            neighbours: open_model(directory, &meta, NEIGHBOURS_FILE, Neighbours::open)?,
+            constants,
             tables,
             strings,
             conventions: meta.span_conventions(),
@@ -643,6 +680,8 @@ impl Lexicon {
         let strings = Strings::from_static(source.strings)?;
         validate_tables(Path::new("<embedded>"), &tables, &strings, &meta)?;
         Ok(Self {
+            guesser: None,
+            neighbours: None,
             constants: Constants::of(&tables, &meta),
             tables,
             strings,
@@ -888,12 +927,62 @@ impl Lexicon {
     }
 
     /// Lemmatises a whole sentence, tracking which token opens it.
+    ///
+    /// Where the lexicon has learned to, the neighbouring words choose between
+    /// the lemmas of an ambiguous one; [`Lexicon::lemma`] gives the usual lemma.
     #[must_use]
     pub fn lemmatize<'a>(&'a self, tokens: &[&'a str]) -> Vec<Cow<'a, str>> {
-        self.lemmatize_with(tokens, |index| (index == 0, Options::default()))
+        let row = |index| (index == 0, Options::default());
+        let mut lemmas = self.lemmatize_with(tokens, row);
+        self.choose_beside(
+            tokens,
+            |index| index == 0,
+            |index, token| self.lemma_with_info(token, index == 0, Options::default()),
+            |index, answer| put(&mut lemmas, index, answer.lemma),
+        );
+        lemmas
     }
 
-    /// [`Lexicon::lemmatize`] with the sentence start and the options of each row.
+    /// Whether the lexicon has learned to choose between lemmas by neighbours.
+    #[must_use]
+    pub const fn has_neighbours(&self) -> bool {
+        self.neighbours.is_some()
+    }
+
+    /// Calls `put` with every answer of a batch that its neighbours change. `ask`
+    /// gives the answer without them.
+    pub(crate) fn choose_beside<'a>(
+        &'a self,
+        tokens: &[&'a str],
+        opens: impl Fn(usize) -> bool,
+        ask: impl Fn(usize, &'a str) -> probe::Answer<'a>,
+        mut put: impl FnMut(usize, probe::Answer<'a>),
+    ) {
+        if self.neighbours.is_none() {
+            return;
+        }
+        for (index, token) in tokens.iter().enumerate() {
+            let beside = || neighbours(tokens, index, &opens);
+            if let Some(lemma) = probe::chosen_beside(self, token, beside) {
+                let answer = ask(index, token);
+                put(index, self.replaced(answer, lemma, token, opens(index)));
+            }
+        }
+    }
+
+    fn replaced<'a>(
+        &self,
+        answer: probe::Answer<'a>,
+        lemma: &'a str,
+        token: &str,
+        sentence_initial: bool,
+    ) -> probe::Answer<'a> {
+        let casing = self.constants.surface_case.then_some(self.constants.casing);
+        probe::replaced(answer, lemma, token, sentence_initial, casing)
+    }
+
+    /// The lemma of each token by itself, with the sentence start and the options
+    /// of each row.
     #[inline]
     pub(crate) fn lemmatize_with<'a>(
         &'a self,
@@ -927,11 +1016,7 @@ impl Lexicon {
     /// first token is sentence-initial.
     #[must_use]
     pub fn lemmatize_with_info<'a>(&'a self, tokens: &[&'a str]) -> Vec<probe::Answer<'a>> {
-        tokens
-            .iter()
-            .enumerate()
-            .map(|(index, token)| self.lemma_with_info(token, index == 0, Options::default()))
-            .collect()
+        self.lemmatize_in_context(tokens, None, self.has_neighbours())
     }
 
     /// [`Lexicon::lemma_with_info`] with what the caller knows of the
@@ -952,34 +1037,61 @@ impl Lexicon {
         if self.constants.surface_case {
             answer = self.recased(answer, token, sentence_initial);
         }
-        probe::in_context(self, answer, token, upos, previous, next)
+        let answer = probe::in_context(self, answer, token, upos, previous, next);
+        self.answer_beside(answer, token, sentence_initial, previous, next)
+    }
+
+    /// The answer that the words beside a token leave or change.
+    pub(crate) fn answer_beside<'a>(
+        &'a self,
+        answer: probe::Answer<'a>,
+        token: &str,
+        sentence_initial: bool,
+        previous: Option<&str>,
+        next: Option<&str>,
+    ) -> probe::Answer<'a> {
+        if previous.or(next).is_none() {
+            return answer;
+        }
+        let beside = || (previous.unwrap_or_default(), next.unwrap_or_default());
+        match probe::chosen_beside(self, token, beside) {
+            Some(lemma) => self.replaced(answer, lemma, token, sentence_initial),
+            None => answer,
+        }
     }
 
     /// [`Lexicon::lemmatize_with_info`] with context: one `upos` tag per
-    /// token (a missing one skips its key) and, with `neighbours`, the keys
-    /// of the previous and next word.
+    /// token (a missing one skips its key) and, with `beside`, what the
+    /// previous and the next word say.
     #[must_use]
     pub fn lemmatize_in_context<'a>(
         &'a self,
         tokens: &[&'a str],
         upos: Option<&[&str]>,
-        neighbours: bool,
+        beside: bool,
     ) -> Vec<probe::Answer<'a>> {
         tokens
             .iter()
             .enumerate()
             .map(|(index, token)| {
-                let (previous, next) = crate::format::neighbours(tokens, index, |at| at == 0);
+                let (previous, next) = neighbours(tokens, index, |at| at == 0);
                 self.lemma_in_context(
                     token,
                     index == 0,
                     Options::default(),
                     upos.and_then(|tags| tags.get(index).copied()),
-                    neighbours.then_some(previous),
-                    neighbours.then_some(next),
+                    beside.then_some(previous),
+                    beside.then_some(next),
                 )
             })
             .collect()
+    }
+}
+
+/// Puts a changed lemma in its place.
+pub fn put<'a>(lemmas: &mut [Cow<'a, str>], index: usize, lemma: Cow<'a, str>) {
+    if let Some(place) = lemmas.get_mut(index) {
+        *place = lemma;
     }
 }
 
@@ -1020,6 +1132,14 @@ impl probe::Tables for Lexicon {
         self.constants.has_phrases
     }
 
+    fn guesser(&self) -> Option<&Guesser> {
+        self.guesser.as_ref()
+    }
+
+    fn neighbours(&self) -> Option<&Neighbours> {
+        self.neighbours.as_ref()
+    }
+
     /// Reads the phrase table; not inlined, as `entities`.
     #[inline(never)]
     fn phrase(&self, key: &str) -> Option<Cow<'_, str>> {
@@ -1047,7 +1167,7 @@ impl probe::Tables for Lexicon {
         self.constants.max_suffix
     }
 
-    fn casing(&self) -> crate::normalization::Casing {
+    fn casing(&self) -> Casing {
         self.constants.casing
     }
 

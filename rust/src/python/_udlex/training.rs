@@ -470,7 +470,7 @@ pub(super) fn score(
     span_case = None, span_multiword = None, phrases = Vec::new(),
     proper_noun_threshold = None, entity_lower = false, compound_marker = None,
     token_case = None,
-    lemma_adapter = false, context_keys = false
+    lemma_adapter = false, context_keys = false, guesser = false
 ))]
 #[allow(
     clippy::too_many_arguments,
@@ -499,6 +499,7 @@ pub(super) fn build_lexicon(
     token_case: Option<&str>,
     lemma_adapter: bool,
     context_keys: bool,
+    guesser: bool,
 ) -> PyResult<Outcome> {
     let compound_marker = compound_marker
         .map(|marker| {
@@ -571,6 +572,7 @@ pub(super) fn build_lexicon(
             token_case,
             lemma_adapter,
             context_keys,
+            guesser,
             phrases: &phrases,
             proper_noun_threshold,
         };

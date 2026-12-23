@@ -94,6 +94,11 @@ pub struct Meta {
     /// Runtime files tied to this generation by size and SHA-256.
     #[serde(default)]
     pub files: BTreeMap<String, FileIntegrity>,
+    /// Learned models beside the tables, by file name: `guesser.bin` and
+    /// `neighbours.bin`. Apart from `files`, of which readers up to 1.0.1 accept
+    /// no others.
+    #[serde(default)]
+    pub models: BTreeMap<String, FileIntegrity>,
     /// How each compiled lookup table is encoded, keyed by table name; a
     /// missing entry means the double array.
     #[serde(default)]

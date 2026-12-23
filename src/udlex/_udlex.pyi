@@ -1,9 +1,10 @@
 """Fast lemmatisation from a compiled lexicon bundle.
 
 A lexicon answers one question — what is the lemma of this token — with a
-short sequence of memory-mapped table probes and, only for an unknown form, a
-suffix rule. There is no model, no context and no tagger; a loaded lexicon is
-immutable and safe to share across threads.
+short sequence of memory-mapped table probes. Only an unknown form is guessed,
+and only the words beside an ambiguous one choose between its lemmas. There is
+no neural network and no tagger; a loaded lexicon is immutable and safe to share
+across threads.
 
 This is `udlex._udlex`; the package re-exports everything here, so a caller
 writes ``udlex.load`` and never imports this module by name.
@@ -480,7 +481,7 @@ class Lexicon:
         entities: Sequence[bool] | None = None,
         info: Literal[False] = False,
         upos: Sequence[str] | None = None,
-        context: bool = False,
+        context: bool | None = None,
     ) -> list[str]: ...
     @overload
     def lemmatize(
@@ -492,7 +493,7 @@ class Lexicon:
         entities: Sequence[bool] | None = None,
         info: Literal[True],
         upos: Sequence[str] | None = None,
-        context: bool = False,
+        context: bool | None = None,
     ) -> list[LemmaInfo]: ...
     def lemmatize(
         self,
@@ -503,7 +504,7 @@ class Lexicon:
         entities: Sequence[bool] | None = None,
         info: bool = False,
         upos: Sequence[str] | None = None,
-        context: bool = False,
+        context: bool | None = None,
     ) -> list[str] | list[LemmaInfo]:
         """Lemmatise a whole sentence.
 
@@ -521,9 +522,12 @@ class Lexicon:
                 skips its token). An exact answer of an ambiguous form gives
                 way to the lemma the lexicon learned for that tag, with
                 ``Source.CONTEXT``.
-            context: Ask the same for the previous and the next word; a
-                ``sentence_initial`` boundary is where the neighbours stop.
-                Neither costs anything unless given.
+            context: Whether the previous and the next word choose between the
+                lemmas of an ambiguous form, with ``Source.CONTEXT``. By default
+                they do where the lexicon has learned it, as the packages from
+                1.1.0 on have; ``False`` gives every token the lemma it has by
+                itself. A ``sentence_initial`` boundary is where the neighbours
+                stop.
 
         Returns:
             One lemma per input token, in the same order. Without a
@@ -534,14 +538,26 @@ class Lexicon:
 
     @overload
     def lemmatize_many(
-        self, sentences: Sequence[Sequence[str]], *, info: Literal[False] = False
+        self,
+        sentences: Sequence[Sequence[str]],
+        *,
+        info: Literal[False] = False,
+        context: bool | None = None,
     ) -> list[list[str]]: ...
     @overload
     def lemmatize_many(
-        self, sentences: Sequence[Sequence[str]], *, info: Literal[True]
+        self,
+        sentences: Sequence[Sequence[str]],
+        *,
+        info: Literal[True],
+        context: bool | None = None,
     ) -> list[list[LemmaInfo]]: ...
     def lemmatize_many(
-        self, sentences: Sequence[Sequence[str]], *, info: bool = False
+        self,
+        sentences: Sequence[Sequence[str]],
+        *,
+        info: bool = False,
+        context: bool | None = None,
     ) -> list[list[str]] | list[list[LemmaInfo]]:
         """Lemmatise many sentences in one call.
 
@@ -552,6 +568,7 @@ class Lexicon:
         Args:
             sentences: Token lists, one per sentence.
             info: Return :class:`LemmaInfo` rows instead of strings.
+            context: As in :meth:`lemmatize`.
 
         Returns:
             One list of lemmas per sentence, in the same order.
@@ -990,6 +1007,7 @@ def build_lexicon(
     token_case: str | None = ...,
     lemma_adapter: bool = ...,
     context_keys: bool = ...,
+    guesser: bool = ...,
 ) -> Outcome:
     """Build one language's lexicon end to end, from paths rather than data.
 
@@ -1035,7 +1053,12 @@ def build_lexicon(
         token_case: Accepted token case convention (``"keep"`` or
             ``"surface"``); ``None`` keeps the default.
         lemma_adapter: Whether to respell external lemmas like the train split.
-        context_keys: Whether to file context keys for ``upos=``/``context=``.
+        context_keys: Whether to learn how the tags of ``upos=`` and the
+            neighbouring words choose between the lemmas of an ambiguous form.
+        guesser: Whether to learn a guesser for unknown words, which weighs the
+            suffix rules, the dictionaries and the letters of the word. It and
+            the choice by neighbours ship unless ``dev`` shows them to be of no
+            use.
 
     Returns:
         What was produced. A language without usable common-word training data

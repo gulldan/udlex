@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use super::{Answer, Options, Source, Tables, UserTables, guess, lowercased};
+use crate::guesser::Guesser;
 use crate::normalization::{self, Casing};
 
 /// NFC state that a caller has already computed or ruled out.
@@ -126,6 +127,11 @@ pub(super) fn continue_with<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
         && (!options.use_external || changed_case)
         && let Some(found) = tables.external(lowered)
     {
+        if options.use_rules
+            && let Some(guesser) = tables.guesser()
+        {
+            return capitalised(guesser, prepared, lowered, sentence_initial, found);
+        }
         return Answer {
             lemma: found,
             source: Source::ExternalLower,
@@ -152,6 +158,35 @@ pub(super) fn continue_with<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
         };
     }
     identity(token)
+}
+
+/// The dictionaries know the word in lowercase only: its capitals may make it
+/// another one.
+#[cold]
+#[inline(never)]
+fn capitalised<'a>(
+    guesser: &Guesser,
+    prepared: &Prepared<'_>,
+    lowered: &str,
+    sentence_initial: bool,
+    found: Cow<'a, str>,
+) -> Answer<'a> {
+    let word = guesser.word(
+        prepared.normalised,
+        lowered,
+        sentence_initial,
+        Some((&found, false)),
+    );
+    match guesser.best(&word) {
+        Some(better) if better != found => Answer {
+            lemma: Cow::Owned(better),
+            source: Source::Rule,
+        },
+        _ => Answer {
+            lemma: found,
+            source: Source::ExternalLower,
+        },
+    }
 }
 
 /// What the tables hold for an unknown word in another spelling.

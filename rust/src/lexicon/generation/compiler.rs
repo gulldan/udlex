@@ -7,9 +7,9 @@ use yada::builder::DoubleArrayBuilder;
 
 use super::super::{
     Codec, DEFAULT_TRAFFIC, DEFAULT_TRAFFIC_PARADIGM, ENTITY_ENCODING, Error, FORMAT_VERSION,
-    GENERATIONS, Lexicon, Meta, NORMALIZATION, PHRASE_CODEC, Result, SOURCES, VALUE_WIDTH,
-    build_phrase_table, file_integrity, read_metadata, resolve_generation, runtime_files,
-    validate_meta,
+    GENERATIONS, GUESSER_FILE, Lexicon, Meta, NEIGHBOURS_FILE, NORMALIZATION, PHRASE_CODEC, Result,
+    SOURCES, VALUE_WIDTH, build_phrase_table, file_integrity, read_metadata, resolve_generation,
+    runtime_files, validate_meta,
 };
 use super::identity::{content_generation_id, render_meta};
 use super::lookup::{PreparedTable, prepare_table};
@@ -348,6 +348,7 @@ pub fn compile(directory: impl AsRef<Path>) -> Result<Compiled> {
         &source_directory.join("strings.txt"),
         &staging.join("strings.txt"),
     )?;
+    copy_models(&meta, &source_directory, &staging)?;
     write_file(&staging.join("meta.json"), &render_meta(&meta))?;
     if compiled_before && FormatRange::READ.accepts(declared) {
         // Keep every compiled table but the hot ones; `external.tsv` cannot be
@@ -403,6 +404,7 @@ pub fn prune(directory: impl AsRef<Path>) -> Result<bool> {
             &writer.directory().join(name),
         )?;
     }
+    copy_models(&value, &resolved.directory, writer.directory())?;
     truncate_pool(&resolved.directory, writer.directory(), &meta, &mut value)?;
     let generation = content_generation_id(writer.directory(), &value, "runtime-only", &[])?;
     writer.assign_generation(generation);
@@ -532,6 +534,17 @@ fn truncate_pool(
             .and_then(|name| name.to_str())
             .unwrap_or_default();
         files.insert(name.to_owned(), integrity);
+    }
+    Ok(())
+}
+
+/// Copies the model files, which no table is compiled from.
+fn copy_models(meta: &serde_json::Value, source: &Path, destination: &Path) -> Result<()> {
+    let models = meta.get("models");
+    for name in [GUESSER_FILE, NEIGHBOURS_FILE] {
+        if models.and_then(|models| models.get(name)).is_some() {
+            copy_regular(&source.join(name), &destination.join(name))?;
+        }
     }
     Ok(())
 }

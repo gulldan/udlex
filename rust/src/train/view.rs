@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
-use crate::probe::{self, Options};
+use crate::guesser::Guesser;
+use crate::neighbours::Neighbours;
+use crate::probe::{self, Answer, Options};
 use crate::rule::{CaseAction, Rule};
 
 use super::{MAX_SUFFIX_LENGTH, Tables, Thresholds, Variant};
@@ -13,6 +15,8 @@ pub struct View<'a> {
     thresholds: Thresholds,
     variant: Variant,
     surface_case: bool,
+    guesser: Option<&'a Guesser>,
+    neighbours: Option<&'a Neighbours>,
 }
 
 impl<'a> View<'a> {
@@ -24,7 +28,21 @@ impl<'a> View<'a> {
             thresholds,
             variant,
             surface_case: false,
+            guesser: None,
+            neighbours: None,
         }
+    }
+
+    /// Answers as a reader does that has this guesser.
+    pub(crate) const fn with_guesser(mut self, guesser: Option<&'a Guesser>) -> Self {
+        self.guesser = guesser;
+        self
+    }
+
+    /// Lets the neighbours choose where [`super::score`] knows them.
+    pub(crate) const fn with_neighbours(mut self, neighbours: Option<&'a Neighbours>) -> Self {
+        self.neighbours = neighbours;
+        self
     }
 
     /// Answers as a reader does under `token_case = surface`.
@@ -39,11 +57,30 @@ impl<'a> View<'a> {
     where
         'a: 't,
     {
+        self.answer(token, sentence_initial).lemma
+    }
+
+    fn answer<'t>(&'t self, token: &'t str, sentence_initial: bool) -> Answer<'t> {
         let mut answer = probe::lemma_with_info(self, token, sentence_initial, Options::default());
         if self.surface_case {
             probe::recase_surface(&mut answer, token, sentence_initial, self.tables.casing);
         }
-        answer.lemma
+        answer
+    }
+
+    /// The lemma of one token of a sentence.
+    pub(super) fn lemma_beside<'t>(
+        &'t self,
+        token: &'t str,
+        sentence_initial: bool,
+        beside: impl FnOnce() -> (&'t str, &'t str),
+    ) -> Cow<'t, str> {
+        let answer = self.answer(token, sentence_initial);
+        let Some(lemma) = probe::chosen_beside(self, token, beside) else {
+            return answer.lemma;
+        };
+        let casing = self.surface_case.then_some(self.tables.casing);
+        probe::replaced(answer, lemma, token, sentence_initial, casing).lemma
     }
 }
 
@@ -112,6 +149,14 @@ impl probe::Tables for View<'_> {
             case,
         };
         Some((rule, Cow::Borrowed(&trained.add)))
+    }
+
+    fn guesser(&self) -> Option<&Guesser> {
+        self.guesser
+    }
+
+    fn neighbours(&self) -> Option<&Neighbours> {
+        self.neighbours
     }
 
     fn is_empty(&self) -> bool {

@@ -104,8 +104,8 @@ def external_provenance(lexicon: Path, tables: Path, order: list[str]) -> dict:
     finds, for each row, the first dictionary of the order holding its form:
     the one the build took it from. The runtime gives the shipped lemma; one
     that differs from the dictionary's was respelled from treebank lemmas by
-    the lemma adapter or the compound marker, or kept as the form by the
-    engine's guard against a lemma in another script. The case of a name is put
+    the guesser, the lemma adapter or the compound marker, or kept as the form
+    by the engine's guard against a lemma in another script. The case of a name is put
     on after the lookup, so it changes no row.
     """
     generation = lexicon / ".generations" / (lexicon / "current").read_text().strip()
@@ -155,7 +155,11 @@ def table_parts(
         if "/.generations/" in path:
             files.setdefault(name.split(".", 1)[0], []).append(name)
     corpus, sources = entry["corpus"], entry["dictionaries"]
-    learned = [k for k in ("exact", "lower", "rules", "entities") if k in files]
+    tables = ("exact", "lower", "rules", "entities", "neighbours")
+    learned = [k for k in tables if k in files]
+    rows = {
+        k: n for k in learned if (n := entry["build"]["entries"].get(k)) is not None
+    }
     parts: list[dict[str, Any]] = []
     if corpus:
         parts.append(
@@ -165,7 +169,7 @@ def table_parts(
                 "files": sorted(f for k in learned for f in files[k]),
                 "source": corpus["treebank"],
                 "license": corpus["part_license"],
-                "rows": {k: entry["build"]["entries"].get(k) for k in learned},
+                "rows": rows,
             }
         )
         dictionaries = sources
@@ -177,7 +181,7 @@ def table_parts(
                 "files": sorted(f for k in learned for f in files[k]),
                 "source": sources[0]["id"],
                 "license": sources[0]["license"],
-                "rows": {k: entry["build"]["entries"].get(k) for k in learned},
+                "rows": rows,
             }
         )
         dictionaries = sources[1:]
@@ -199,11 +203,13 @@ def table_parts(
         if "external" in files and counts.get(s["id"], {}).get("rows")
     ]
     shared = sorted({p["license"] for p in parts})
+    # The guesser learns from the treebank which dictionary lemmas to trust.
+    tables = [k for k in ("strings", "meta", "guesser") if k in files]
     parts.append(
         {
             "part": "shared",
-            "tables": ["strings", "meta"],
-            "files": sorted(files.get("strings", []) + files.get("meta", [])),
+            "tables": tables,
+            "files": sorted(f for k in tables for f in files[k]),
             "source": "all parts above",
             "license": entry["license"],
             "licenses_combined": shared,
@@ -287,7 +293,8 @@ def notice(entry: dict, conditions: str | None) -> bytes:
         elif part["part"] == "shared":
             lines.append(
                 "The string pool holds the lemmas of every part; meta.json holds"
-                " table counts and the selection evidence. Combined licenses: "
+                " table counts and the selection evidence; guesser.bin, where there is"
+                " one, counts the lemmas of every part. Combined licenses: "
                 + ", ".join(part["licenses_combined"])
                 + "."
             )
@@ -296,7 +303,8 @@ def notice(entry: dict, conditions: str | None) -> bytes:
                 lines.append(f"{part['rows']} external rows come from this source.")
             if part.get("changed_lemmas"):
                 why = "the script guard kept the form"
-                if entry["options"].keys() - {"token_case"}:
+                guesses = any("guesser.bin" in p["files"] for p in entry["tables"])
+                if guesses or entry["options"].keys() - {"token_case"}:
                     why = "respelled with edits learned from the treebank, or " + why
                 lines.append(
                     f"{part['changed_lemmas']} of them answer differently: {why}."

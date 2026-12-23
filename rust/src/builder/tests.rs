@@ -204,6 +204,7 @@ fn builder_inputs_never_follow_symlinks() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -242,6 +243,7 @@ fn builder_rejects_an_authenticated_digest_that_does_not_match_parsed_bytes() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -309,6 +311,7 @@ fn training_source_exclusion_uses_identity_not_label_substrings() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -363,6 +366,7 @@ fn earlier_external_source_owns_conflicting_forms() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -420,6 +424,7 @@ fn later_source_frequency_cannot_flip_an_earlier_ambiguous_form() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -467,6 +472,7 @@ fn external_rewrites_preserve_strong_unicode_scripts() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -515,6 +521,7 @@ fn japanese_han_and_kana_are_one_compatible_writing_system() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -555,6 +562,7 @@ fn authenticated_import_skips_a_cross_script_semantic_mismatch() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -601,6 +609,7 @@ fn normalized_unique_fast_path_validates_its_explicit_contract() {
             token_case: None,
             lemma_adapter: false,
             context_keys: false,
+            guesser: false,
             phrases: &[],
             proper_noun_threshold: None,
         };
@@ -637,6 +646,7 @@ fn normalized_unique_fast_path_validates_its_explicit_contract() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -697,6 +707,7 @@ fn entity_sources_fail_closed_on_conflicting_inflections() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -745,6 +756,7 @@ fn entity_inflections_fall_back_to_identity_across_scripts() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -800,6 +812,7 @@ fn entity_identity_protection_dominates_inflections_in_either_source_order() {
             token_case: None,
             lemma_adapter: false,
             context_keys: false,
+            guesser: false,
             phrases: &[],
             proper_noun_threshold: None,
         };
@@ -848,6 +861,7 @@ fn single_word_source_rows_yield_to_the_corpus_that_claims_them() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -902,6 +916,7 @@ fn corpus_claims_are_matched_on_the_normalization_the_reducer_uses() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -945,6 +960,7 @@ fn legacy_or_dishonest_entity_rows_are_rejected() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -998,6 +1014,7 @@ fn a_text_without_dev_ships_everything_it_teaches() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1106,6 +1123,7 @@ fn losing_the_last_source_publishes_identity_for_new_readers() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1166,6 +1184,7 @@ fn no_common_signal_keeps_entities_and_never_opens_dev_or_test() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1245,6 +1264,7 @@ fn span_conventions_round_trip_from_spec_through_metadata_to_the_probe() {
         token_case: Some("surface"),
         lemma_adapter: true,
         context_keys: true,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1289,6 +1309,7 @@ fn span_conventions_round_trip_from_spec_through_metadata_to_the_probe() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         name: "xx_plain",
         ..spec
@@ -1338,6 +1359,7 @@ fn test_data_never_selects_the_shipped_variant() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1429,6 +1451,7 @@ fn dev_proper_nouns_arrive_only_after_selection_and_test_never_trains() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1545,6 +1568,7 @@ fn compiled_entities_keep_exact_and_lowercase_namespaces_separate() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1633,6 +1657,7 @@ fn identical_builds_reuse_one_content_addressed_generation() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1697,6 +1722,7 @@ fn the_written_receipt_carries_both_profiles_and_every_pairwise_counter() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1860,7 +1886,7 @@ fn imported_row_refusals_keep_their_precedence() {
 }
 
 #[test]
-fn context_keys_learn_from_train_and_dev_and_answer_only_when_asked() {
+fn context_learns_from_train_and_dev() {
     use crate::probe::{Options, Source};
 
     let temporary = tempfile::tempdir().unwrap();
@@ -1878,7 +1904,7 @@ fn context_keys_learn_from_train_and_dev_and_answer_only_when_asked() {
     });
     let rows = [&verb, &verb, &verb, &noun].map(ToString::to_string);
     std::fs::write(&train, rows.join("\n") + "\n").unwrap();
-    // The second noun arrives with dev: the keys exist only if dev joins.
+    // The second noun arrives with dev: the tag has a key only if dev joins.
     // The filler gives the lattice a lead to ship the corpus tables on.
     let filler = serde_json::json!({
         "tokens": vec!["Они"; 12],
@@ -1905,6 +1931,7 @@ fn context_keys_learn_from_train_and_dev_and_answer_only_when_asked() {
             token_case: None,
             lemma_adapter: false,
             context_keys,
+            guesser: false,
             phrases: &[],
             proper_noun_threshold: None,
         };
@@ -1930,16 +1957,149 @@ fn context_keys_learn_from_train_and_dev_and_answer_only_when_asked() {
         let answer = lexicon.lemma_in_context(token, false, options, None, Some(previous), None);
         assert_eq!((answer.lemma.into_owned(), answer.source), context);
     }
-    let sentence = lexicon.lemmatize_in_context(&["Из", "стали"], None, true);
-    assert_eq!(
-        sentence.get(1).map(|answer| answer.source),
-        Some(Source::Context)
-    );
+    assert_eq!(lexicon.lemmatize(&["Из", "стали"]), ["из", "сталь"]);
+    assert_eq!(lexicon.lemmatize(&["Они", "стали"]), ["они", "стать"]);
+    for (beside, source) in [(true, Source::Context), (false, Source::Exact)] {
+        let sentence = lexicon.lemmatize_in_context(&["Из", "стали"], None, beside);
+        assert_eq!(sentence.get(1).map(|answer| answer.source), Some(source));
+    }
 
     let plain = build("ru_plain", false);
+    assert_eq!(plain.lemmatize(&["Из", "стали"]), ["из", "стать"]);
     let answer = plain.lemma_in_context("стали", false, options, Some("NOUN"), None, None);
     assert_eq!(
         (answer.lemma.as_ref(), answer.source),
         ("стать", Source::Exact)
     );
+}
+
+/// A corpus whose dev has unknown words in `-ами` and an ambiguous form that only
+/// the word before tells apart.
+fn corpus_with_lessons(folder: &Path) -> (PathBuf, PathBuf) {
+    let row = |tokens: &[&str], lemmas: &[&str]| {
+        serde_json::json!({"tokens": tokens, "lemmas": lemmas}).to_string()
+    };
+    let verb = row(&["они", "стали", "ждать"], &["они", "стать", "ждать"]);
+    let noun = row(&["из", "стали"], &["из", "сталь"]);
+    let mut train = vec![verb.clone(), verb.clone(), verb.clone()];
+    train.extend([noun.clone(), noun.clone()]);
+    for stem in [
+        "кот",
+        "стол",
+        "дом",
+        "плод",
+        "завод",
+        "сад",
+        "мост",
+        "нос",
+        "лес",
+    ] {
+        train.push(row(&[&format!("{stem}ами")], &[stem]));
+    }
+    let dev = [
+        row(&["хвостами"], &["хвост"]),
+        row(&["зонтами"], &["зонт"]),
+        noun,
+        verb,
+    ];
+    let files = (folder.join("train.jsonl"), folder.join("dev.jsonl"));
+    std::fs::write(&files.0, train.join("\n") + "\n").unwrap();
+    std::fs::write(&files.1, dev.join("\n") + "\n").unwrap();
+    files
+}
+
+fn build_with_lessons(folder: &Path, dev: Option<&Path>, train: &Path) -> PathBuf {
+    let destination = folder.join("ru_lessons");
+    build_lexicon(&Spec {
+        destination: &destination,
+        train: Some(train),
+        dev,
+        test: None,
+        paradigms: &[],
+        entities: &[],
+        name: "ru_lessons",
+        language: "Russian",
+        iso639_3: "rus",
+        span_case: None,
+        span_multiword: None,
+        entity_lower: false,
+        compound_marker: None,
+        token_case: None,
+        lemma_adapter: false,
+        context_keys: true,
+        guesser: true,
+        phrases: &[],
+        proper_noun_threshold: None,
+    })
+    .unwrap();
+    destination
+}
+
+#[test]
+fn models_ship_and_survive_compiling() {
+    use crate::lexicon::{GUESSER_FILE, Lexicon, NEIGHBOURS_FILE};
+    use crate::probe::Source;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (train, _) = corpus_with_lessons(temporary.path());
+    let destination = build_with_lessons(temporary.path(), None, &train);
+    let answers = |lexicon: &Lexicon| {
+        let words = ["из", "стали", "зонтами"];
+        let answers = lexicon.lemmatize_with_info(&words);
+        let answers = answers.into_iter();
+        answers
+            .map(|answer| (answer.lemma.into_owned(), answer.source))
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        ("из".to_owned(), Source::Exact),
+        ("сталь".to_owned(), Source::Context),
+        ("зонт".to_owned(), Source::Rule),
+    ];
+    let lexicon = Lexicon::open(&destination).unwrap();
+    let models: Vec<_> = lexicon.meta().models.keys().cloned().collect();
+    assert_eq!(models, [GUESSER_FILE, NEIGHBOURS_FILE]);
+    assert_eq!(answers(&lexicon), expected);
+
+    crate::lexicon::compile(&destination).unwrap();
+    assert_eq!(answers(&Lexicon::open(&destination).unwrap()), expected);
+    assert!(crate::lexicon::prune(&destination).unwrap());
+    let lexicon = Lexicon::open(&destination).unwrap();
+    assert_eq!(answers(&lexicon), expected);
+}
+
+#[test]
+fn a_damaged_model_is_refused() {
+    use crate::lexicon::{Lexicon, NEIGHBOURS_FILE};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (train, _) = corpus_with_lessons(temporary.path());
+    let destination = build_with_lessons(temporary.path(), None, &train);
+    let generation = std::fs::read_to_string(destination.join("current")).unwrap();
+    let path = destination
+        .join(".generations")
+        .join(generation.trim())
+        .join(NEIGHBOURS_FILE);
+    let mut bytes = std::fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(Lexicon::open(&destination).is_err());
+    std::fs::remove_file(&path).unwrap();
+    assert!(Lexicon::open(&destination).is_err());
+}
+
+#[test]
+fn a_model_that_dev_does_not_need_stays_out() {
+    use crate::lexicon::Lexicon;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (train, dev) = corpus_with_lessons(temporary.path());
+    // Nothing here is unknown or ambiguous.
+    let row = serde_json::json!({"tokens": ["котами", "они"], "lemmas": ["кот", "они"]});
+    std::fs::write(&dev, format!("{row}\n")).unwrap();
+    let destination = build_with_lessons(temporary.path(), Some(&dev), &train);
+    let lexicon = Lexicon::open(&destination).unwrap();
+    assert!(lexicon.meta().models.is_empty());
+    assert_eq!(lexicon.lemmatize(&["из", "стали"]), ["из", "стать"]);
 }

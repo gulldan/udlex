@@ -336,7 +336,9 @@ def test_path_objects_are_taken_wherever_a_path_is(tmp_path: Path) -> None:
     assert lexicon.lemmatize(["cats", "mice"]) == ["cat", "mouse"]
 
 
-def test_keys_answer_only_the_calls_that_pass_context(tmp_path: Path) -> None:
+@pytest.fixture
+def ambiguous(tmp_path: Path) -> Path:
+    """A lexicon that has learned when `стали` is a verb and when a noun."""
     verb = {
         "tokens": ["Они", "стали", "ждать"],
         "lemmas": ["они", "стать", "ждать"],
@@ -352,10 +354,9 @@ def test_keys_answer_only_the_calls_that_pass_context(tmp_path: Path) -> None:
         "".join(json.dumps(row) + "\n" for row in [verb, verb, verb, noun, noun]),
         encoding="utf-8",
     )
-    destination = tmp_path / "ru_context"
     udlex.build_lexicon(
-        str(destination),
-        train=str(train),
+        tmp_path / "ru_context",
+        train=train,
         dev=None,
         test=None,
         paradigms=[],
@@ -364,23 +365,61 @@ def test_keys_answer_only_the_calls_that_pass_context(tmp_path: Path) -> None:
         iso639_3="rus",
         context_keys=True,
     )
-    lexicon = udlex.Lexicon(str(destination))
+    return tmp_path / "ru_context"
+
+
+def test_neighbours_and_tags_choose_between_lemmas(ambiguous: Path) -> None:
+    lexicon = udlex.Lexicon(ambiguous)
     tokens = ["Из", "стали"]
-    assert lexicon.lemmatize(tokens) == ["из", "стать"]
-    assert lexicon.lemmatize(tokens, upos=["ADP", "NOUN"]) == ["из", "сталь"]
-    assert lexicon.lemmatize(tokens, upos=["ADP", ""]) == ["из", "стать"]
+    assert lexicon.lemma("стали") == "стать"
+    assert lexicon.lemmatize(tokens) == ["из", "сталь"]
     assert lexicon.lemmatize(tokens, context=True) == ["из", "сталь"]
-    infos = lexicon.lemmatize(tokens, upos=["ADP", "NOUN"], info=True)
-    assert [info.source for info in infos] == [udlex.Source.EXACT, udlex.Source.CONTEXT]
+    assert lexicon.lemmatize(tokens, context=False) == ["из", "стать"]
+    assert lexicon.lemmatize_many([tokens, ["Они", *tokens[1:]]]) == [
+        ["из", "сталь"],
+        ["они", "стать"],
+    ]
+    assert lexicon.lemmatize_many([tokens], context=False) == [["из", "стать"]]
+    tagged = {"upos": ["ADP", "NOUN"], "context": False}
+    assert lexicon.lemmatize(tokens, **tagged) == ["из", "сталь"]
+    assert lexicon.lemmatize(tokens, upos=["ADP", ""], context=False)[1] == "стать"
+    for infos in (
+        lexicon.lemmatize(tokens, info=True),
+        lexicon.lemmatize(tokens, info=True, **tagged),
+        *lexicon.lemmatize_many([tokens], info=True),
+    ):
+        assert [info.source.value for info in infos] == ["exact", "context"]
     # Граница предложения из маски — край и для соседей.
     sentence = ["Они", "стали", "ждать"]
-    assert lexicon.lemmatize(sentence, context=True)[1] == "стать"
-    split = lexicon.lemmatize(
-        sentence, context=True, sentence_initial=[True, False, True]
-    )
+    assert lexicon.lemmatize(sentence)[1] == "стать"
+    split = lexicon.lemmatize(sentence, sentence_initial=[True, False, True])
     assert split[1] == "сталь"
     with pytest.raises(ValueError, match="upos has 1 items, expected 2"):
         lexicon.lemmatize(tokens, upos=["NOUN"])
+
+
+def test_neighbours_change_no_answer_that_somebody_asked_for(
+    ambiguous: Path, tmp_path: Path
+) -> None:
+    tokens = ["Из", "стали"]
+    lexicon = udlex.Lexicon(ambiguous)
+    assert lexicon.lemmatize(tokens, protected=[False, True])[1] == "стали"
+    udlex.UserDictionary(tmp_path / "user", "rus").set("стали", "ста", reason="test")
+    lexicon = udlex.Lexicon(ambiguous, user_bundle=tmp_path / "user")
+    assert lexicon.lemmatize(tokens) == ["из", "ста"]
+    assert lexicon.lemmatize_many([tokens]) == [["из", "ста"]]
+
+
+def test_neighbours_reach_over_the_pieces_of_a_long_batch(ambiguous: Path) -> None:
+    lexicon = udlex.Lexicon(ambiguous)
+    # An odd filler shifts the pair over every border between two pieces.
+    tokens = ["Они", *["Из", "стали"] * 25_000]
+    mask = [word != "стали" for word in tokens]
+    assert (
+        lexicon.lemmatize(tokens, sentence_initial=mask)[1:] == ["из", "сталь"] * 25_000
+    )
+    infos = lexicon.lemmatize(tokens, sentence_initial=mask, info=True)
+    assert [info.lemma for info in infos[1:]] == ["из", "сталь"] * 25_000
 
 
 @pytest.mark.skipif(sys.version_info < (3, 15), reason="needs lazy imports")

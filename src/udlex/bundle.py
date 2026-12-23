@@ -364,6 +364,7 @@ def read_meta(source: Path) -> LexiconMeta:  # noqa: C901, PLR0912, PLR0915
         path, payload.get("codecs", {}), entries, compiled=bool(files)
     )
     _file_mapping(path, files, entries, codecs)
+    _integrity_mapping(path, "models", payload.get("models", {}))
     counts = lambda name: entries.get(name, 0)  # noqa: E731
     variant = variant_value
     variant_valid = {
@@ -547,17 +548,20 @@ def _file_mapping(
     codecs: Mapping[str, str],
 ) -> None:
     """Validate the immutable runtime-file integrity manifest schema."""
-    if not isinstance(value, dict):
-        msg = f"{path}: files must be an object"
-        raise BundleMetadataError(msg)
-    if not value:
-        return
-    if set(value) != _runtime_files(entries, codecs):
+    declared = _integrity_mapping(path, "files", value)
+    if declared and declared != _runtime_files(entries, codecs):
         msg = f"{path}: declared runtime files differ from table metadata"
+        raise BundleMetadataError(msg)
+
+
+def _integrity_mapping(path: Path, field: str, value: object) -> set[str]:
+    """Validate the size and the digest of every file of one field."""
+    if not isinstance(value, dict):
+        msg = f"{path}: {field} must be an object"
         raise BundleMetadataError(msg)
     for name, declaration in value.items():
         if not isinstance(declaration, dict) or set(declaration) != {"size", "sha256"}:
-            msg = f"{path}: files.{name} must contain exactly size/sha256"
+            msg = f"{path}: {field}.{name} must contain exactly size/sha256"
             raise BundleMetadataError(msg)
         size = declaration.get("size")
         digest = declaration.get("sha256")
@@ -567,5 +571,6 @@ def _file_mapping(
             or not 0 <= size <= 2**64 - 1
             or not is_sha256_hex(digest)
         ):
-            msg = f"{path}: files.{name} has invalid integrity metadata"
+            msg = f"{path}: {field}.{name} has invalid integrity metadata"
             raise BundleMetadataError(msg)
+    return set(value)

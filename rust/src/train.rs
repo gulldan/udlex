@@ -24,7 +24,9 @@
 
 mod building;
 mod evaluation;
+mod guesser;
 mod model;
+mod neighbours;
 mod view;
 mod writing;
 
@@ -37,7 +39,9 @@ pub use building::{
 };
 pub use evaluation::traffic_iter;
 pub use evaluation::{choose, measure, score, traffic, tune};
+pub use guesser::{Dictionary, learn as learn_guesser, reconsider};
 pub use model::{Graded, Pair, Score, Tables, Thresholds, Trained, Variant};
+pub use neighbours::{Occurrence, learn as learn_neighbours};
 pub use view::View;
 pub use writing::{validate_key, validate_string, write_phrase_source, write_sources};
 

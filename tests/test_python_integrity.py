@@ -445,6 +445,11 @@ def test_active_metadata_accepts(
         (lambda meta: meta.update(traffic={"lower": 10**400}), "invalid traffic"),
         (lambda meta: meta.update(_MEASURED, accuracy=10**400), "between 0 and 1"),
         (lambda meta: meta.update(source=""), "non-empty string"),
+        (lambda meta: meta.update(models=[]), "models must be an object"),
+        (
+            lambda meta: meta.update(models={"guesser.bin": {"size": 1}}),
+            "exactly size/sha256",
+        ),
         (
             lambda meta: meta["entries"].update(exact=2**64 - 1, lower=1),
             r"aggregate.*u64",
@@ -466,6 +471,8 @@ def test_active_metadata_accepts(
         "huge-traffic",
         "huge-accuracy",
         "empty-source",
+        "list-models",
+        "undigested-model",
         "u64-aggregate",
         "zero-gold-tokens",
         "half-measured",

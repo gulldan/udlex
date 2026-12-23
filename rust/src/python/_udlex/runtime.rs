@@ -516,6 +516,7 @@ impl Lexicon {
         tokens: &[&'a str],
         first: usize,
         (sentence_initial, protected, entities): Masks<'_>,
+        beside: bool,
         kept: &mut Kept,
     ) -> Vec<Cow<'a, str>> {
         // Without a mask only the first row of the whole batch opens a sentence.
@@ -524,7 +525,17 @@ impl Lexicon {
             .map(|mask| mask.map(|mask| mask.get(first..).unwrap_or_default()));
         let row =
             |index| batch_call_options(self.options, index, sentence_initial, protected, entities);
-        look_up(py, tokens.len(), kept, || self.inner.lemmatize_with(tokens, row))
+        look_up(py, tokens.len(), kept, || {
+            let mut lemmas = self.inner.lemmatize_with(tokens, row);
+            if beside {
+                self.inner.choose_beside(tokens, row, |index, answer| {
+                    if let Some(lemma) = lemmas.get_mut(index) {
+                        *lemma = answer.lemma;
+                    }
+                });
+            }
+            lemmas
+        })
     }
 
     /// The same batch with the stage of every answer; each token is probed once.
@@ -533,19 +544,26 @@ impl Lexicon {
         py: Python<'_>,
         tokens: &[&'a str],
         (sentence_initial, protected, entities): Masks<'_>,
+        beside: bool,
         kept: &mut Kept,
     ) -> PyResult<Vec<Answer<'a>>> {
         validate_masks(tokens.len(), (sentence_initial, protected, entities))?;
+        let row =
+            |index| batch_call_options(self.options, index, sentence_initial, protected, entities);
         Ok(look_up(py, tokens.len(), kept, || {
-            tokens
-                .iter()
-                .enumerate()
-                .map(|(index, token)| {
-                    let (initial, options) =
-                        batch_call_options(self.options, index, sentence_initial, protected, entities);
-                    self.inner.lemma_with_info(token, initial, options)
-                })
-                .collect()
+            let ask = |(index, token): (usize, &&'a str)| {
+                let (initial, options) = row(index);
+                self.inner.lemma_with_info(token, initial, options)
+            };
+            let mut answers: Vec<_> = tokens.iter().enumerate().map(ask).collect();
+            if beside {
+                self.inner.choose_beside(tokens, row, |index, answer| {
+                    if let Some(place) = answers.get_mut(index) {
+                        *place = answer;
+                    }
+                });
+            }
+            answers
         }))
     }
 
@@ -554,9 +572,10 @@ impl Lexicon {
         py: Python<'py>,
         tokens: &Bound<'py, PyTuple>,
         masks: Masks<'_>,
+        beside: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let texts = texts_of(tokens, 0..tokens.len())?;
-        let answers = self.answers_of(py, &texts, masks, &mut Kept::default())?;
+        let answers = self.answers_of(py, &texts, masks, beside, &mut Kept::default())?;
         self.info_list(tokens, texts.iter().copied().zip(&answers))
     }
 
@@ -566,6 +585,7 @@ impl Lexicon {
         py: Python<'py>,
         sentences: &[Bound<'py, PyTuple>],
         info: bool,
+        beside: bool,
         kept: &mut Kept,
     ) -> PyResult<Vec<Bound<'py, PyList>>> {
         // Reuse the single-sentence loop with explicit sentence boundaries.
@@ -578,14 +598,14 @@ impl Lexicon {
         }
         let masks = (Some(starts.as_slice()), None, None);
         if info {
-            let answers = self.answers_of(py, &texts, masks, kept)?;
+            let answers = self.answers_of(py, &texts, masks, beside, kept)?;
             let mut answers = texts.iter().copied().zip(&answers);
             sentences
                 .iter()
                 .map(|sentence| self.info_list(sentence, answers.by_ref()))
                 .collect()
         } else {
-            let lemmas = self.lemmas_of(py, &texts, 0, masks, kept);
+            let lemmas = self.lemmas_of(py, &texts, 0, masks, beside, kept);
             let mut answers = texts.iter().copied().zip(&lemmas);
             sentences
                 .iter()
@@ -594,7 +614,12 @@ impl Lexicon {
         }
     }
 
-    /// Context keys stop at the sentence boundaries supplied by the mask.
+    /// Whether the neighbours have a say: by default where they learned to.
+    fn beside(&self, context: Option<bool>) -> bool {
+        context.unwrap_or_else(|| self.inner.base().has_neighbours())
+    }
+
+    /// Context stops at the sentence boundaries supplied by the mask.
     #[cold]
     #[inline(never)]
     fn lemmatize_context<'py>(
@@ -603,7 +628,7 @@ impl Lexicon {
         tokens: &Bound<'py, PyTuple>,
         (sentence_initial, protected, entities): Masks<'_>,
         upos: Option<&[PyBackedStr]>,
-        neighbours: bool,
+        beside: bool,
         info: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let texts = texts_of(tokens, 0..tokens.len())?;
@@ -624,8 +649,8 @@ impl Lexicon {
                         initial,
                         options,
                         tag,
-                        neighbours.then_some(previous),
-                        neighbours.then_some(next),
+                        beside.then_some(previous),
+                        beside.then_some(next),
                     )
                 })
                 .collect()
@@ -876,11 +901,12 @@ impl Lexicon {
     /// reuse their Python strings. `info=True` returns one `LemmaInfo` per
     /// token.
     ///
-    /// `upos` supplies one tag per token; `context=True` uses neighbouring
-    /// words to resolve ambiguous exact answers.
+    /// The neighbouring words choose between the lemmas of an ambiguous one where
+    /// the lexicon has learned to; `context=False` gives each token the lemma it
+    /// has by itself. `upos` supplies one tag per token.
     #[pyo3(signature = (
         tokens, *, sentence_initial = None, protected = None, entities = None, info = false,
-        upos = None, context = false
+        upos = None, context = None
     ))]
     #[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
     fn lemmatize<'py>(
@@ -892,28 +918,33 @@ impl Lexicon {
         entities: Option<Vec<bool>>,
         info: bool,
         upos: Option<Vec<PyBackedStr>>,
-        context: bool,
+        context: Option<bool>,
     ) -> PyResult<Bound<'py, PyList>> {
         let tokens = tokens_of(tokens, "lemmatize")?;
+        let beside = self.beside(context);
         let masks = (
             sentence_initial.as_deref(),
             protected.as_deref(),
             entities.as_deref(),
         );
-        if upos.is_some() || context {
-            return self.lemmatize_context(py, &tokens, masks, upos.as_deref(), context, info);
+        if upos.is_some() || context == Some(true) {
+            return self.lemmatize_context(py, &tokens, masks, upos.as_deref(), beside, info);
         }
         if info {
-            self.lemmatize_info(py, &tokens, masks)
+            self.lemmatize_info(py, &tokens, masks, beside)
         } else {
             validate_masks(tokens.len(), masks)?;
             let lemmas = tokens.to_list();
             let mut kept = Kept::default();
             for first in (0..tokens.len()).step_by(PIECE) {
-                let end = tokens.len().min(first.saturating_add(PIECE));
-                let texts = texts_of(&tokens, first..end)?;
-                let found = self.lemmas_of(py, &texts, first, masks, &mut kept);
-                self.put_lemmas(&lemmas, first, texts.iter().copied().zip(&found))?;
+                // The neighbours of the first and the last token come along.
+                let start = first.saturating_sub(1);
+                let end = first.saturating_add(PIECE);
+                let texts = texts_of(&tokens, start..tokens.len().min(end.saturating_add(1)))?;
+                let found = self.lemmas_of(py, &texts, start, masks, beside, &mut kept);
+                let answers = texts.iter().copied().zip(&found);
+                let answers = answers.take(end.saturating_sub(start));
+                self.put_lemmas(&lemmas, first, answers.skip(first.saturating_sub(start)))?;
             }
             Ok(lemmas)
         }
@@ -923,12 +954,13 @@ impl Lexicon {
     ///
     /// Releases the interpreter during lookups of 128 tokens or more, some
     /// 16,000 at a time. Per-token masks are available through [`Self::lemmatize`].
-    #[pyo3(signature = (sentences, *, info = false))]
+    #[pyo3(signature = (sentences, *, info = false, context = None))]
     fn lemmatize_many<'py>(
         &self,
         py: Python<'py>,
         sentences: &Bound<'py, PyAny>,
         info: bool,
+        context: Option<bool>,
     ) -> PyResult<Bound<'py, PyList>> {
         if sentences.is_instance_of::<PyString>() {
             return Err(PyTypeError::new_err(
@@ -936,18 +968,18 @@ impl Lexicon {
             ));
         }
         let (mut lists, mut piece, mut tokens) = (Vec::new(), Vec::new(), 0_usize);
-        let mut kept = Kept::default();
+        let (mut kept, beside) = (Kept::default(), self.beside(context));
         for sentence in sentences.try_iter()? {
             let sentence = tokens_of(&sentence?, "lemmatize_many")?;
             tokens = tokens.saturating_add(sentence.len());
             piece.push(sentence);
             if tokens >= PIECE {
-                lists.extend(self.sentence_lists(py, &piece, info, &mut kept)?);
+                lists.extend(self.sentence_lists(py, &piece, info, beside, &mut kept)?);
                 piece.clear();
                 tokens = 0;
             }
         }
-        lists.extend(self.sentence_lists(py, &piece, info, &mut kept)?);
+        lists.extend(self.sentence_lists(py, &piece, info, beside, &mut kept)?);
         PyList::new(py, lists)
     }
 
@@ -974,7 +1006,7 @@ impl Lexicon {
             protected.as_deref(),
             entities.as_deref(),
         );
-        self.lemmatize_info(py, &tokens, masks)
+        self.lemmatize_info(py, &tokens, masks, self.beside(None))
     }
 
     /// Which parts of the learned lexicon this bundle ships.

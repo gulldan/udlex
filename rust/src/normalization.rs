@@ -590,7 +590,7 @@ pub fn respelled(word: &str, casing: Casing) -> Option<String> {
 }
 
 /// Whether lowercasing can change a string, including Unicode titlecase.
-fn has_lowercase_mapping(text: &str) -> bool {
+pub fn has_lowercase_mapping(text: &str) -> bool {
     if none_flagged(text.as_bytes(), &CASE_MAPPED, |byte| {
         byte.is_ascii_uppercase()
     }) {

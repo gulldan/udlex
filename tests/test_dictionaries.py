@@ -477,7 +477,7 @@ def test_rejected_mirror_is_rejected_again(tmp_path: Path) -> None:
     assert not (tmp_path / "restored" / "x").exists()
 
 
-def test_packages_choose_a_lemma_by_the_neighbours_when_asked(tmp_path: Path) -> None:
+def test_packages_choose_a_lemma_by_the_neighbours(tmp_path: Path) -> None:
     verb = {"tokens": ["They", "saw", "it"], "lemmas": ["they", "see", "it"]}
     noun = {"tokens": ["A", "saw"], "lemmas": ["a", "saw"]}
     train = tmp_path / "train.jsonl"
@@ -485,8 +485,8 @@ def test_packages_choose_a_lemma_by_the_neighbours_when_asked(tmp_path: Path) ->
     row = {"iso639_3": "eng", "language": "English"}
     choose.build(tmp_path / "eng", row, train, None, [])
     lexicon = udlex.Lexicon(str(tmp_path / "eng"))
-    assert lexicon.lemmatize(["A", "saw"]) == ["a", "see"]
-    assert lexicon.lemmatize(["A", "saw"], context=True) == ["a", "saw"]
+    assert lexicon.lemmatize(["A", "saw"]) == ["a", "saw"]
+    assert lexicon.lemmatize(["A", "saw"], context=False) == ["a", "see"]
 
 
 def test_external_rows_are_attributed_to_their_dictionary(tmp_path: Path) -> None:
@@ -526,15 +526,22 @@ def test_parts_name_files_and_drop_unshipped_dictionaries() -> None:
     }
     runtime = {
         f"xxx/.generations/g/{n}": b""
-        for n in ("exact.hybrid", "strings.txt", "meta.json")
+        for n in (
+            "exact.hybrid",
+            "guesser.bin",
+            "meta.json",
+            "neighbours.bin",
+            "strings.txt",
+        )
     }
     parts = package.table_parts(
         entry, runtime, {"sources": {"w": {"rows": 0, "changed": 0}}}
     )
     assert [(p["part"], p["files"], p["license"]) for p in parts] == [
-        ("corpus", ["exact.hybrid"], "CC-BY-4.0"),
-        ("shared", ["meta.json", "strings.txt"], "CC-BY-4.0"),
+        ("corpus", ["exact.hybrid", "neighbours.bin"], "CC-BY-4.0"),
+        ("shared", ["guesser.bin", "meta.json", "strings.txt"], "CC-BY-4.0"),
     ]
+    assert parts[0]["rows"] == {"exact": 3}
     assert package.license_url("CC-BY-NC-SA-3.0").endswith("/by-nc-sa/3.0/")
 
 

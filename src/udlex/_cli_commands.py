@@ -235,19 +235,34 @@ def _install(args: argparse.Namespace) -> int:
     return code
 
 
-def _batches(args: argparse.Namespace) -> Iterator[list[str]]:
-    """Yield tokens from arguments or standard input, many at a time."""
+def _batches(
+    args: argparse.Namespace,
+) -> Iterator[tuple[str, list[str], str | None]]:
+    """Yield tokens from arguments or standard input, many at a time.
+
+    With them come the word before and the word after; the latter is ``None``
+    when it is not waited for.
+    """
     if args.words:
-        yield args.words
+        yield "", args.words, ""
         return
     # An answer that is seen at once must not wait for the words after it.
     out = sys.stdout
     buffered = isinstance(out, io.TextIOWrapper) and not (
         out.line_buffering or out.write_through
     )
-    size = 256 if buffered else 1
-    while lines := list(itertools.islice(sys.stdin, size)):
-        yield [line.strip() for line in lines]
+    lines = (line.strip() for line in sys.stdin)
+    before = ""
+    if not buffered:
+        for word in lines:
+            yield before, [word], None
+            before = word
+        return
+    words = list(itertools.islice(lines, 256))
+    while words:
+        following = list(itertools.islice(lines, 256))
+        yield before, words, following[0] if following else ""
+        before, words = words[-1], following
 
 
 def _lemma(args: argparse.Namespace) -> int:
@@ -267,17 +282,20 @@ def _lemma(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     quote = json.JSONEncoder(ensure_ascii=False).encode
-    previous = ""
-    for words in _batches(args):
+    for before, words, after in _batches(args):
+        tokens = [before, *words, after or ""]
         answers = lexicon.lemmatize(
-            words,
+            tokens,
             # A blank line ends a sentence.
-            sentence_initial=[not word for word in (previous, *words[:-1])],
-            protected=[args.protected] * len(words),
-            entities=[args.entity] * len(words),
+            sentence_initial=[
+                not (previous and token)
+                for previous, token in zip(("", *tokens), tokens, strict=False)
+            ],
+            protected=[args.protected] * len(tokens),
+            entities=[args.entity] * len(tokens),
             info=args.json or args.with_info,
-        )
-        previous = words[-1]
+            context=None if after is not None else False,
+        )[1:-1]
         if args.json:
             answers = [
                 f'{{"lemma": {quote(info.lemma)}, "source": "{info.source.value}",'

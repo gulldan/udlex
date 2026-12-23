@@ -130,22 +130,31 @@ def test_piped_text_is_utf_8_in_every_locale(
 def test_piped_words_are_answered_together_unless_somebody_waits(
     compiled_bundle: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[int] = []
+    calls: list[tuple[int, bool | None]] = []
 
     class Lexicon:
         def __init__(self, *_: object, **options: object) -> None:
             del options
 
         def lemmatize(
-            self, words: list[str], *, sentence_initial: list[bool], **_: object
+            self,
+            words: list[str],
+            *,
+            sentence_initial: list[bool],
+            context: bool | None,
+            **_: object,
         ) -> list[str]:
-            calls.append(len(words))
+            # The words before and after come along.
+            calls.append((len(words) - 2, context))
             # Every word here stands after a blank line.
-            assert sentence_initial == [bool(word) for word in words]
+            assert sentence_initial == [True] * len(words)
             return words
 
     monkeypatch.setattr("udlex._cli_commands._udlex.Lexicon", Lexicon)
-    for line_buffering, expected in ((True, [1] * 600), (False, [256, 256, 88])):
+    for line_buffering, expected in (
+        (True, [(1, False)] * 600),
+        (False, [(256, None), (256, None), (88, None)]),
+    ):
         calls.clear()
         output = io.TextIOWrapper(io.BytesIO(), line_buffering=line_buffering)
         monkeypatch.setattr(sys, "stdin", io.StringIO("cats\n\n" * 300))
@@ -174,6 +183,36 @@ def test_many_piped_words_are_answered_in_order_in_every_layout(
     ]
     encoded = [json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows]
     assert answers("--json") == encoded * 300
+
+
+def test_piped_words_see_their_neighbours_across_batches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [(["one", "saw"], ["one", "see"])] * 3 + [(["a", "saw"], ["a", "saw"])] * 2
+    train = tmp_path / "train.jsonl"
+    train.write_text(
+        "".join(json.dumps({"tokens": t, "lemmas": y}) + "\n" for t, y in rows)
+    )
+    udlex.build_lexicon(
+        tmp_path / "eng",
+        train=train,
+        dev=None,
+        test=None,
+        paradigms=[],
+        name="eng",
+        language="English",
+        iso639_3="eng",
+        context_keys=True,
+    )
+    bundled = ["--bundle", str(tmp_path), "lemma", "-q", "eng"]
+    assert main([*bundled, "a", "saw"]) == 0
+    assert capsys.readouterr().out == "a\nsaw\n"
+    # The pair stands on both sides of the border after 256 words.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("one\n" * 255 + "a\nsaw\n\nsaw\n"))
+    monkeypatch.setattr(sys, "stdout", output := io.TextIOWrapper(io.BytesIO()))
+    assert main(bundled) == 0
+    output.seek(0)
+    assert output.read() == "one\n" * 255 + "a\nsaw\n\nsee\n"
 
 
 def test_every_input_line_gets_an_output_line(

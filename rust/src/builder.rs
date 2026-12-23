@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 
-use crate::format::{SelectionEvidence, SelectionSample, TokenCase};
+use crate::format::{SelectionEvidence, SelectionSample};
 use crate::train::{self, Graded, Pair, Thresholds, Variant};
 
 mod compounds;
@@ -26,6 +26,7 @@ mod corpus;
 mod input;
 mod lemma_adapter;
 mod metadata;
+mod models;
 mod normalized;
 mod sources;
 
@@ -33,6 +34,7 @@ use context_keys::Observations;
 use corpus::{forms_of, graded_rows, pairs_from, proper_noun_pairs, read_jsonl_observed};
 use input::exists_nonempty;
 use metadata::write_meta;
+use models::{Lessons, Models};
 use sources::{
     TrainingSignal, entity_pairs_observed, external_pairs_observed, guarded_proper_nouns,
     training_signal_observed,
@@ -163,6 +165,7 @@ pub struct ObservedInput {
 
 /// Everything one language's build needs, all of it names rather than data.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent choices, not one state
 pub struct Spec<'a> {
     /// Directory to create and fill, named like the lexicon.
     pub destination: &'a Path,
@@ -206,11 +209,14 @@ pub struct Spec<'a> {
     /// way the training split spells them (`превърна` -> `превърна-(се)` for
     /// `bg_btb`). `false` leaves them as the dictionaries give them.
     pub lemma_adapter: bool,
-    /// Whether the applied policy accepted context keys: rows of the exact
-    /// table that let a caller's UPOS or neighbouring words pick another
-    /// lemma of an ambiguous form. Learned from the same sentences as the
-    /// shipped exact table; `false` writes none.
+    /// Whether to learn from the context of ambiguous forms: rows of the exact
+    /// table that let a caller's UPOS pick another lemma, and a model that lets
+    /// the neighbouring words do so, unless dev shows that it is of no use.
     pub context_keys: bool,
+    /// Whether to learn a guesser for the words that no table holds, which ships
+    /// unless dev shows that the rules do as well. `compound_marker` then also
+    /// divides what it guesses.
+    pub guesser: bool,
     /// Compiled phrase patterns from the applied acceptance policy, as
     /// `span key -> component-wise suffix rewrite`; empty means no table.
     pub phrases: &'a [(String, String)],
@@ -265,6 +271,7 @@ struct Fit {
     traffic: Vec<(&'static str, f64)>,
     tuned_on_dev: bool,
     observed_inputs: Vec<ObservedInput>,
+    models: Models,
 }
 
 /// Fits the rule thresholds on held-out rows; the accepted override wins.
@@ -334,15 +341,20 @@ fn fit_tables(
         Some(path) if exists_nonempty(path)? => Some(path),
         _ => None,
     };
-    let tables = if let Some(dev) = dev {
-        let calibration = train::build_for_language_with_resolved_external(
+    let lessons;
+    let mut variant = Variant::Full;
+    let mut tables = if let Some(dev) = dev {
+        let (held_out, integrity) = read_jsonl_observed(dev, Some(spec.name))?;
+        let words = training.iter().map(|pair| &*pair.form);
+        let words = words.chain(forms_of(&held_out));
+        let mut learning = Lessons::new(spec, from_table, &external, words);
+        let mut calibration = train::build_for_language_with_resolved_external(
             training,
             external,
             entities,
             spec.iso639_3,
             false,
         );
-        let (held_out, integrity) = read_jsonl_observed(dev, Some(spec.name))?;
         observed_inputs.push(ObservedInput {
             role: "corpus",
             label: format!("{}.dev", spec.name),
@@ -355,6 +367,17 @@ fn fit_tables(
             traffic = vec![("lower", lower), ("external", external)];
         }
         selection = train::measure(&calibration, thresholds, &graded, SelectionSample::Dev);
+        if let Some(evidence) = &selection {
+            variant = evidence.shipped(!calibration.external.is_empty());
+        }
+        learning.drop_useless(
+            training,
+            context.as_ref(),
+            &mut calibration,
+            (thresholds, variant),
+            &graded,
+        );
+        lessons = learning;
         // Selection is complete; development vocabulary may now improve the
         // shipped tables, while test remains score-only below.
         let additional_entities = guarded_proper_nouns(proper_noun_pairs(&held_out), spec.iso639_3);
@@ -376,6 +399,8 @@ fn fit_tables(
             from_table,
         )
     } else {
+        let words = training.iter().map(|pair| &*pair.form);
+        lessons = Lessons::new(spec, from_table, &external, words);
         train::build_for_language_with_resolved_external(
             training,
             external,
@@ -384,10 +409,9 @@ fn fit_tables(
             from_table,
         )
     };
-    let variant = selection.as_ref().map_or(Variant::Full, |evidence| {
-        evidence.shipped(!tables.external.is_empty())
-    });
+    let models = lessons.learn(training, context.as_ref(), &mut tables, variant);
     Ok(Fit {
+        models,
         tables,
         thresholds,
         variant,
@@ -414,6 +438,7 @@ fn fit_identity(spec: &Spec<'_>, training: &[Pair], entities: Vec<(String, Strin
         traffic: Vec::new(),
         tuned_on_dev: false,
         observed_inputs: Vec::new(),
+        models: Models::default(),
     }
 }
 
@@ -575,6 +600,7 @@ fn build_lexicon_with_publication(spec: &Spec<'_>, publish: bool) -> Result<Buil
         traffic,
         tuned_on_dev,
         observed_inputs: dev_inputs,
+        models,
     } = fit;
     let selected_on = selection.as_ref().map(|evidence| evidence.sample().name());
     extend_observed(&mut observed_inputs, dev_inputs)?;
@@ -585,11 +611,7 @@ fn build_lexicon_with_publication(spec: &Spec<'_>, publish: bool) -> Result<Buil
     let measured = gold
         .as_deref()
         .filter(|rows| !rows.is_empty())
-        .and_then(|rows| {
-            let view = train::View::new(&tables, thresholds, variant)
-                .with_surface_case(spec.token_case == Some(TokenCase::Surface.name()));
-            train::score(&view, rows)
-        });
+        .and_then(|rows| train::score(&models.view(spec, &tables, thresholds, variant), rows));
     let (gold_tokens, accuracy, baseline, beats_baseline) =
         measured.map_or((None, None, None, None), |score| {
             (
@@ -641,6 +663,7 @@ fn build_lexicon_with_publication(spec: &Spec<'_>, publish: bool) -> Result<Buil
         selection,
         observed_inputs,
     };
+    models.write(writer.directory())?;
     write_meta(spec, &built, writer.directory(), writer.id())?;
     let (_compiled, generation) = if publish {
         writer.compile_and_publish_identified()?

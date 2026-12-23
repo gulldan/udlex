@@ -76,7 +76,7 @@ for info in lexicon.lemmatize(["мыла", "Ыыы"], info=True):
 ```
 
 `source` is a `udlex.Source`: `exact`, `lower`, `external` and their variants
-mean a table entry, `rule` a suffix guess, `identity` that nothing matched and
+mean a table entry, `rule` a guess, `identity` that nothing matched and
 the token came back unchanged. To never guess, load with `use_rules=False`.
 
 ## 4. From the shell
@@ -88,7 +88,7 @@ echo мыла | uv run udlex lemma -q --json rus
 ```
 
 `lemma` reads tokens from standard input, one per line, when none are given.
-`--lookup-only` disables suffix guesses, `--with-info` and `--json` print the
+`--lookup-only` disables guesses, `--with-info` and `--json` print the
 source of each lemma.
 
 ## Where dictionaries are found

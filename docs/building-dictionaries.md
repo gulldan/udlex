@@ -82,6 +82,13 @@ table lists; any other word stays as it is. A lemma of the training corpus
 your words still stay unless it proves answers better without them, and rules
 ship when they gain on it.
 
+The release packages are built with two more options, which learn from the
+corpus. `context_keys=True` learns when the neighbouring words or the `upos` tag
+of an ambiguous form call for another lemma than its usual one. `guesser=True`
+learns to guess unknown words by all that is known about them: the suffix rules,
+the tables and the letters. With `dev`, each ships only if it makes the answers
+on `dev` better.
+
 ## The release pipeline
 
 [`dictionaries/`](../dictionaries) holds the scripts that built the 224 v1.1.0
