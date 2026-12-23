@@ -3,10 +3,15 @@
 The engine (`udlex` on PyPI) and the dictionary packages are versioned
 together; a dictionary package declares the engine versions it works with.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-23
+
+All 224 dictionary packages are built again. 27 of the 1.0.0 packages returned
+every word unchanged, and 49 more came without their dictionaries.
 
 ### After upgrading
 
+- Install your languages again, for example `udlex install eng`: a new engine
+  goes on using the 1.0.0 packages until you do. They still work.
 - A dictionary that you built without a `dev` split may return every word
   unchanged; `udlex languages` then shows the mode `identity`. Build it again.
 - Earlier versions left files that only the account that built them can read. If
@@ -201,8 +206,8 @@ together; a dictionary package declares the engine versions it works with.
 - `udlex_native_open_error` tells a C program why a dictionary did not open.
 - Published wheels and C archives contain the license texts of the Rust crates
   compiled into them.
-- The language table lists the download size of every dictionary and marks 13
-  that return every word unchanged. The README shows how to use udlex from Rust.
+- The language table lists the download size of every dictionary. The README
+  shows how to use udlex from Rust.
 
 ### Changed: speed
 
@@ -241,24 +246,38 @@ on one core of a Ryzen 9 7950X.
 - `udlex lemma` needs about 40 % of the instructions for words from a pipe or a
   file.
 
-### Changed: dictionaries built from now on
+### Changed: dictionaries
 
-The published packages are unchanged.
-
-- Unknown words are guessed better. On the development texts of 105 languages
-  the average accuracy rises from 90.25 % to 91.78 %, and by 0.40 points over
-  all tokens. A token takes about 19 % longer on average with such a dictionary,
-  up to 3.5 times as long in languages with little text.
-- For that, a rare suffix follows the next shorter one, a guess that is a known
-  lemma goes before a likelier one, and unknown names and acronyms keep their
-  capitals more often (Estonian ETF, not Etf).
+- On the official test texts of 103 languages the average accuracy rises from
+  89.85 % to 91.32 %, and on the 109 languages scored in two halves from
+  73.87 % to 80.43 %. 193 languages get better answers and 10 worse ones:
+  Gujarati loses 3.9 points, Amharic 1.0, Evenki and Ligurian 0.8, the others
+  less than 0.3.
+- These 27 packages returned every word unchanged and answer now: abq ajp aqz bgs
+  brh ckb dta fao fsl guj gwi hac hit mnc mon myu nep ori qti sce sin tha tir txg
+  wuu xal yrk.
+- These 49 packages came without their dictionaries and hold them now: abk akk aln
+  apu arh arr axm azz bam bho bor ceb che cop cpg ctn cux dar eme ess gld gub gun
+  hau hbo kas lzh lzz mal nds nhi oge orv ota pay pcm peh pka ruc san say sdh tpn
+  ude usp xav xnr yor yue. Vietnamese comes without its own, because its
+  development text is answered better so.
+- 203 packages have suffix rules for unknown words instead of 131, now also those
+  of English, German, French, Spanish and Russian.
+- With the same engine, lookups in the new packages take 13 % longer on average,
+  and several times as long where a package had next to nothing to look up. The
+  new engine with the new packages takes 0.80 of the time of 1.0.1 with the
+  1.0.0 packages for batches of 256 from Python, and 1.09 for one word at a time
+  (geometric means over 212 languages).
+- Unknown words are guessed better: a rare suffix follows the next shorter one, a
+  guess that is a known lemma goes before a likelier one, and unknown names and
+  acronyms keep their capitals more often (Estonian ETF, not Etf).
 - A word that the training text uses as a lemma is answered with itself, unless
   the text gives that form another lemma.
-- Versions 1.0.0 and 1.0.1 open these dictionaries too, but reach 91.30 %: they
-  use only the first rule of a suffix.
+- Versions 1.0.0 and 1.0.1 open the new packages too, but reach 90.80 % on the
+  103 languages: they use only the first rule of a suffix.
 - A word table on its own teaches only suffix rules that lead to a lemma of a
   table; all other words come back unchanged. Pass a training text to get more.
-- In the pipeline for the published packages
+- In the pipeline for the packages
   - the training text breaks ties between the lemmas of a source;
   - names keep their capitals where that helps on the development text;
   - soft hyphens, direction marks and the like are dropped, and so are stress
@@ -350,5 +369,6 @@ First public release.
 
 - Go bindings in the separate repository gulldan/udlex-go.
 
+[1.1.0]: https://github.com/gulldan/udlex/releases/tag/v1.1.0
 [1.0.1]: https://github.com/gulldan/udlex/releases/tag/v1.0.1
 [1.0.0]: https://github.com/gulldan/udlex/releases/tag/v1.0.0

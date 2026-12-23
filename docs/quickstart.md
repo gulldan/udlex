@@ -14,14 +14,14 @@ or newer.
 ## 2. Install a dictionary
 
 The engine has no dictionaries. Each language is a separate package attached
-to the [v1.0.0 release](https://github.com/gulldan/udlex/releases/tag/v1.0.0),
+to the [v1.1.0 release](https://github.com/gulldan/udlex/releases/tag/v1.1.0),
 not on PyPI. Name languages by their ISO 639-3 code; the
 [language table](languages.md) lists all of them. Add a dictionary to the
 project by its wheel URL, so that `uv.lock` records it:
 
 ```sh
 uv run udlex install --dry-run rus     # prints the wheel URL
-uv add "udlex-dict-rus @ https://github.com/gulldan/udlex/releases/download/v1.0.0/udlex_dict_rus-1.0.0-py3-none-any.whl"
+uv add "udlex-dict-rus @ https://github.com/gulldan/udlex/releases/download/v1.1.0/udlex_dict_rus-1.1.0-py3-none-any.whl"
 ```
 
 `udlex install rus` installs the wheel into the current environment with
@@ -30,11 +30,11 @@ uv project the next `uv sync` removes it, so `udlex install` prints the
 `uv add` command to run instead.
 
 Non-commercial packages carry `_nc` in the wheel name
-(`udlex_dict_eng_nc-1.0.0-py3-none-any.whl`) and `-nc` in the distribution name
+(`udlex_dict_eng_nc-1.1.0-py3-none-any.whl`) and `-nc` in the distribution name
 (`udlex-dict-eng-nc`); see [DICTIONARY_LICENSES.md](../DICTIONARY_LICENSES.md).
 
 Without network access, download the wheels once and `uv add` the files. The
-`udlex-dict-<iso>-1.0.0-bundle.tar.gz` archives are the same dictionaries as a
+`udlex-dict-<iso>-1.1.0-bundle.tar.gz` archives are the same dictionaries as a
 plain directory: each unpacks into `bundle/<iso>`, and several can share one
 `bundle/`.
 

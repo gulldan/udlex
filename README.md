@@ -16,7 +16,7 @@ project:
 
 ```sh
 uv add udlex
-uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v1.0.0/udlex_dict_eng_nc-1.0.0-py3-none-any.whl"
+uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v1.1.0/udlex_dict_eng_nc-1.1.0-py3-none-any.whl"
 uv run udlex lemma eng mice were running
 ```
 
@@ -26,17 +26,17 @@ platforms, among them older Linux and Alpine, uv builds from source and needs
 Rust 1.89 or newer.
 
 The engine is on PyPI; the dictionaries are not. Each language is a separate
-wheel attached to the [v1.0.0 release](https://github.com/gulldan/udlex/releases/tag/v1.0.0),
+wheel attached to the [v1.1.0 release](https://github.com/gulldan/udlex/releases/tag/v1.1.0),
 and `uv add` with the wheel URL records it in `uv.lock` like any dependency.
 `uv run udlex install --dry-run fin rus` prints the URLs for any languages.
 `udlex install <iso> ...` installs them into the current environment with
 `uv pip` (pip when uv is missing); inside a uv project it prints the `uv add`
 command to run, because `uv sync` removes packages the lock does not list.
 
-Wheels are named `udlex_dict_<iso>-1.0.0-py3-none-any.whl`, with `_nc` after
+Wheels are named `udlex_dict_<iso>-1.1.0-py3-none-any.whl`, with `_nc` after
 the code for [non-commercial](#licenses) packages such as English. They install
 into the `udlex_bundle` namespace, where `udlex.load` and the command line find
-them. Every package is also published as `udlex-dict-<iso>-1.0.0-bundle.tar.gz`
+them. Every package is also published as `udlex-dict-<iso>-1.1.0-bundle.tar.gz`
 (`-nc` likewise), which unpacks into `bundle/<iso>`. Unpack several into the same
 place; udlex reads `./bundle` when no dictionary wheel is installed, or the
 directory in `UDLEX_BUNDLE`, or one you pass as `udlex.load(directory, iso)`.
@@ -102,7 +102,7 @@ uv run udlex --bundle example-bundle lemma -q eng cats mice
 
 ## Languages
 
-The v1.0.0 release has dictionaries for 224 languages, one package per
+The v1.1.0 release has dictionaries for 224 languages, one package per
 language. The [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md)
 lists each package with its license, how it was scored and its accuracy.
 
@@ -114,8 +114,8 @@ Exact lemma match on the gold tokens of Universal Dependencies 2.19
 
 | Languages | Scored on | udlex, macro % | Copy, % |
 | --- | --- | ---: | ---: |
-| 103 | official test split | 89.85 | 58.41 |
-| 109 | two-fold estimate (no separate test data) | 73.87 | 57.54 |
+| 103 | official test split | 91.32 | 58.41 |
+| 109 | two-fold estimate (no separate test data) | 80.43 | 57.54 |
 | 12 | no gold lemmas: unmeasured | — | — |
 
 Against other lemmatizers on identical test words (from
@@ -126,22 +126,27 @@ each other.
 
 | System | Languages | System, % | udlex, % |
 | --- | ---: | ---: | ---: |
-| Stanza | 65 | 95.32 | 93.81 |
-| UDPipe 2 | 77 | 94.48 | 93.47 |
-| Trankit | 46 | 91.32 | 94.44 |
-| UDPipe 1 | 44 | 91.36 | 95.16 |
-| simplemma | 33 | 90.75 | 95.44 |
-| spaCy sm | 17 | 89.55 | 95.77 |
-| spaCy lg | 17 | 90.63 | 95.77 |
-| spaCy trf | 7 | 93.98 | 97.14 |
-| LemmaGen3 | 16 | 82.27 | 96.33 |
-| CoreNLP | 1 | 96.37 | 97.87 |
+| Stanza | 65 | 95.32 | 94.72 |
+| UDPipe 2 | 77 | 94.48 | 94.28 |
+| Trankit | 46 | 91.32 | 95.25 |
+| UDPipe 1 | 44 | 91.36 | 95.93 |
+| simplemma | 33 | 90.75 | 95.90 |
+| spaCy sm | 17 | 89.55 | 96.21 |
+| spaCy lg | 17 | 90.63 | 96.21 |
+| spaCy trf | 7 | 93.98 | 97.80 |
+| LemmaGen3 | 16 | 82.27 | 96.80 |
+| CoreNLP | 1 | 96.37 | 98.26 |
 
-Stanza and UDPipe 2 are more accurate than udlex by about 1 to 1.5 points:
-they are neural models that see the whole sentence and its part-of-speech
-tags. udlex is ahead of the other systems on average.
+Stanza is more accurate than udlex by 0.6 points and UDPipe 2 by 0.2: they are
+neural models that see the whole sentence and its part-of-speech tags. udlex is
+ahead of the other systems on average.
 
 ## Speed and memory
+
+These figures are of udlex 1.0.0 with its packages. Against 1.0.1 with those
+packages, udlex 1.1.0 with the new ones takes 0.80 of the time from Python for
+batches of 256 words and 1.09 for one word at a time (geometric means over 212
+languages); the packages look more up than before.
 
 All systems were timed on one AMD Ryzen 9 7950X (16 cores) with an RTX 4090,
 on the pre-tokenized UD 2.19 test sentences of every language each system
@@ -188,19 +193,17 @@ the receipts are in
   the next word; with `upos=`, by the part of speech you pass.
 - **Unknown words** are guessed from suffix rules learned from the treebank, if
   the package has rules: `udlex languages` then shows the mode `full` or `rules`.
-  90 of the 224 packages have none, English, German, French, Spanish and Russian
-  among them, and return an unknown word unchanged. A guess is weaker than a
-  neural model; `use_rules=False` (`--lookup-only` on the command line) turns
-  guessing off.
+  21 of the 224 packages have none, Arabic and Chinese among them, and return an
+  unknown word unchanged. A guess is weaker than a neural model;
+  `use_rules=False` (`--lookup-only` on the command line) turns guessing off.
 - **Accuracy varies by language**, from near 100 % to under 50 %; check the
   [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md)
   before relying on a language. For the 109 languages without separate test
   data the accuracy is a two-fold estimate, mostly on small treebanks, and 12
-  languages have no gold lemmas at all. 13 packages marked 2-fold‡ in the table
-  return every token unchanged: their accuracy is the *Copy* column.
-- **A few dictionaries are large.** Most downloads are under 0.2 MB, but Finnish
-  is 372 MB and takes 954 MB on disk; Russian takes 342 MB, Slovenian 288 MB and
-  Polish 181 MB. Opening a dictionary reads all of it. This memory is file cache:
+  languages have no gold lemmas at all.
+- **A few dictionaries are large.** Half of the downloads are under 0.23 MB, but
+  Finnish is 373 MB and takes 956 MB on disk; Russian takes 245 MB, Polish 181 MB
+  and Serbian 141 MB. Opening a dictionary reads all of it. This memory is file cache:
   processes share it, and when the system runs short it takes the cache back and
   lookups get slower. The language table lists the size of every download.
 - **Partly exploratory scores.** For languages without an official dev split,
@@ -220,8 +223,8 @@ the receipts are in
 - **C library**: `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`
   builds `libudlex_capi` with the header
   [`rust/capi/include/udlex.h`](https://github.com/gulldan/udlex/blob/main/rust/capi/include/udlex.h);
-  the [v1.0.0 release](https://github.com/gulldan/udlex/releases/tag/v1.0.0)
-  has it prebuilt for Linux and macOS (`udlex-native-1.0.0-*.tar.gz`); see the
+  the [v1.1.0 release](https://github.com/gulldan/udlex/releases/tag/v1.1.0)
+  has it prebuilt for Linux and macOS (`udlex-native-1.1.0-*.tar.gz`); see the
   [C API](https://github.com/gulldan/udlex/blob/main/docs/api.md#c-api).
 - **Go**: [gulldan/udlex-go](https://github.com/gulldan/udlex-go).
 
@@ -230,8 +233,8 @@ the receipts are in
 The code is [MIT](https://github.com/gulldan/udlex/blob/main/LICENSE).
 
 Each dictionary package has its own license, which follows from its sources:
-in v1.0.0, 184 packages are CC BY-SA (182 version 4.0, 2 version 3.0), 39 are
-CC BY-NC-SA 4.0 and 1 is CC BY 4.0. Packages whose name ends in `-nc` are for
+in v1.1.0, 185 packages are CC BY-SA (184 version 4.0, 1 version 3.0) and 39 are
+CC BY-NC-SA 4.0. Packages whose name ends in `-nc` are for
 non-commercial use only. Inside a package every table keeps the license of its
 source, and `SOURCES.json` lists each source with its URL, version, author and
 license, as spaCy's `meta.json` does. If you ship a dictionary, keep its

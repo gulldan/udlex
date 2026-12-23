@@ -5,7 +5,7 @@
 The udlex code is MIT. The dictionary packages are data with their own licenses,
 which follow from the sources they were built from. The rules are in
 [`dictionaries/README.md`](dictionaries/README.md#licenses); this page lists what
-they gave for release v1.0.0.
+they gave for release v1.1.0.
 
 ## How a package gets its license
 
@@ -29,10 +29,9 @@ its license.
 
 | License | Packages |
 | --- | ---: |
-| CC-BY-SA-4.0 | 182 |
+| CC-BY-SA-4.0 | 184 |
 | CC-BY-NC-SA-4.0 | 39 |
-| CC-BY-SA-3.0 | 2 |
-| CC-BY-4.0 | 1 |
+| CC-BY-SA-3.0 | 1 |
 
 Non-commercial packages (39): `udlex-dict-arb-nc`, `udlex-dict-bul-nc`, `udlex-dict-ces-nc`, `udlex-dict-che-nc`, `udlex-dict-chu-nc`, `udlex-dict-ctn-nc`, `udlex-dict-dar-nc`, `udlex-dict-ell-nc`, `udlex-dict-eng-nc`, `udlex-dict-est-nc`, `udlex-dict-eus-nc`, `udlex-dict-frm-nc`, `udlex-dict-fro-nc`, `udlex-dict-glg-nc`, `udlex-dict-got-nc`, `udlex-dict-grc-nc`, `udlex-dict-gun-nc`, `udlex-dict-hbo-nc`, `udlex-dict-heb-nc`, `udlex-dict-hin-nc`, `udlex-dict-hun-nc`, `udlex-dict-ita-nc`, `udlex-dict-kbc-nc`, `udlex-dict-lat-nc`, `udlex-dict-lzh-nc`, `udlex-dict-naq-nc`, `udlex-dict-nld-nc`, `udlex-dict-oci-nc`, `udlex-dict-pol-nc`, `udlex-dict-qpm-nc`, `udlex-dict-qtd-nc`, `udlex-dict-ruc-nc`, `udlex-dict-sjo-nc`, `udlex-dict-srd-nc`, `udlex-dict-tam-nc`, `udlex-dict-ukr-nc`, `udlex-dict-urd-nc`, `udlex-dict-xcl-nc`, `udlex-dict-yrl-nc`.
 
@@ -94,27 +93,27 @@ package.
 | `srlex` | Inflectional lexicon srLex 1.3, Nikola Ljubešić (CLARIN.SI, hdl:11356/1233) | CC-BY-SA-4.0 | srLex 1.3 | <https://hdl.handle.net/11356/1233> | 1 |
 | `sudachi` | SudachiDict, Works Applications Co., Ltd. (includes UniDic vocabulary, NINJAL) | Apache-2.0 | SudachiDict raw v1 20261015 | <https://github.com/WorksApplications/SudachiDict> | 1 |
 | `tezaurs` | Tēzaurs.lv 2026 autumn edition, word forms appendix, Institute of Mathematics and Computer Science, University of Latvia (CLARIN-LV, hdl:20.500.12574/162) | CC-BY-SA-4.0 | 2026-09 | <https://hdl.handle.net/20.500.12574/162> | 0 |
-| `unimorph` | UniMorph contributors (Batsuren et al., LREC 2022; McCarthy et al., LREC 2020) | CC-BY-SA-3.0 | HEAD of each unimorph/<iso> repository on 2026-11-19 | <https://unimorph.github.io/> | 77 |
-| `wiktionary-cs` | Wiktionary contributors (cs.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Czech Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 90 |
-| `wiktionary-de` | Wiktionary contributors (de.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | German Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 90 |
-| `wiktionary-el` | Wiktionary contributors (el.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Greek Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 96 |
-| `wiktionary-en` | Wiktionary contributors (en.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | enwiktionary dump 2026-10-01 (kaikki.org extraction of 2026-10-30) | <https://kaikki.org/dictionary/rawdata.html> | 129 |
-| `wiktionary-es` | Wiktionary contributors (es.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Spanish Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 113 |
-| `wiktionary-fr` | Wiktionary contributors (fr.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | French Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 130 |
-| `wiktionary-id` | Wiktionary contributors (id.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Indonesian Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 28 |
-| `wiktionary-it` | Wiktionary contributors (it.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Italian Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 94 |
-| `wiktionary-ja` | Wiktionary contributors (ja.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Japanese Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 118 |
-| `wiktionary-ko` | Wiktionary contributors (ko.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Korean Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 85 |
-| `wiktionary-ku` | Wiktionary contributors (ku.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Kurdish Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 126 |
-| `wiktionary-ms` | Wiktionary contributors (ms.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Malay Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 80 |
-| `wiktionary-nl` | Wiktionary contributors (nl.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Dutch Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 104 |
-| `wiktionary-pl` | Wiktionary contributors (pl.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Polish Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 112 |
-| `wiktionary-pt` | Wiktionary contributors (pt.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Portuguese Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 117 |
-| `wiktionary-ru` | Wiktionary contributors (ru.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Russian Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 117 |
-| `wiktionary-th` | Wiktionary contributors (th.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Thai Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 104 |
-| `wiktionary-tr` | Wiktionary contributors (tr.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Turkish Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 91 |
-| `wiktionary-vi` | Wiktionary contributors (vi.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Vietnamese Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 125 |
-| `wiktionary-zh` | Wiktionary contributors (zh.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Chinese Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 125 |
+| `unimorph` | UniMorph contributors (Batsuren et al., LREC 2022; McCarthy et al., LREC 2020) | CC-BY-SA-3.0 | HEAD of each unimorph/<iso> repository on 2026-11-19 | <https://unimorph.github.io/> | 83 |
+| `wiktionary-cs` | Wiktionary contributors (cs.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Czech Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 110 |
+| `wiktionary-de` | Wiktionary contributors (de.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | German Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 116 |
+| `wiktionary-el` | Wiktionary contributors (el.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Greek Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 122 |
+| `wiktionary-en` | Wiktionary contributors (en.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | enwiktionary dump 2026-10-01 (kaikki.org extraction of 2026-10-30) | <https://kaikki.org/dictionary/rawdata.html> | 196 |
+| `wiktionary-es` | Wiktionary contributors (es.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Spanish Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 153 |
+| `wiktionary-fr` | Wiktionary contributors (fr.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | French Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 195 |
+| `wiktionary-id` | Wiktionary contributors (id.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Indonesian Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 31 |
+| `wiktionary-it` | Wiktionary contributors (it.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Italian Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 117 |
+| `wiktionary-ja` | Wiktionary contributors (ja.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Japanese Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 171 |
+| `wiktionary-ko` | Wiktionary contributors (ko.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Korean Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 109 |
+| `wiktionary-ku` | Wiktionary contributors (ku.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Kurdish Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 194 |
+| `wiktionary-ms` | Wiktionary contributors (ms.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Malay Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 101 |
+| `wiktionary-nl` | Wiktionary contributors (nl.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Dutch Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 139 |
+| `wiktionary-pl` | Wiktionary contributors (pl.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Polish Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 152 |
+| `wiktionary-pt` | Wiktionary contributors (pt.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Portuguese Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 153 |
+| `wiktionary-ru` | Wiktionary contributors (ru.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Russian Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 161 |
+| `wiktionary-th` | Wiktionary contributors (th.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Thai Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 135 |
+| `wiktionary-tr` | Wiktionary contributors (tr.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Turkish Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 115 |
+| `wiktionary-vi` | Wiktionary contributors (vi.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Vietnamese Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 177 |
+| `wiktionary-zh` | Wiktionary contributors (zh.wiktionary.org), extracted with Wiktextract (Ylonen, LREC 2022) and published by kaikki.org | CC-BY-SA-4.0 | Chinese Wiktionary, kaikki.org extraction of 2026-10-30 | <https://kaikki.org/dictionary/rawdata.html> | 184 |
 
 ## Left out
 

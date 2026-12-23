@@ -114,7 +114,7 @@ names the upstream digests (`mirror.py` packs them, splitting any archive above
 GitHub's 2 GiB asset limit). When a mirrored upstream file is gone or no longer
 matches its pin, `fetch.py` downloads the archive instead and `extract.py`
 starts from the pairs, after checking every table against the manifest. The
-1.0.0 sources carry no mirror.
+present sources carry no mirror.
 
 ## Catalog of this build
 

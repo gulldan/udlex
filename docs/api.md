@@ -65,7 +65,7 @@ as characters. A lemma spelled like its token is the same string object.
 whole span up in the user dictionary, then in the entity table. A single word
 then falls back to the token chain; a mention of several words comes back
 unchanged. That is the usual case: outside Vietnamese, the entity tables of the
-1.0.0 packages hold almost only single words. Stored names have single spaces:
+released packages hold almost only single words. Stored names have single spaces:
 where a line may break inside a mention, pass `mention.split()`.
 
 ### Provenance
@@ -125,7 +125,7 @@ build sources of a local lexicon.
 | --- | --- |
 | `UDLEX_BUNDLE` | Use this bundle directory instead of the installed wheels. |
 | `UDLEX_USER_BUNDLE` | Default user-dictionary root for `load` and the command line. |
-| `UDLEX_DICTIONARIES` | Base URL or local directory `udlex install` takes the wheels from (default: the v1.0.0 release). |
+| `UDLEX_DICTIONARIES` | Base URL or local directory `udlex install` takes the wheels from (default: the v1.1.0 release). |
 
 An empty variable counts as unset.
 
@@ -136,7 +136,7 @@ An empty variable counts as unset.
 
 | Command | Does |
 | --- | --- |
-| `install ISO...` | Install dictionary wheels from the v1.0.0 release with `uv pip` bound to this interpreter, or its pip when uv is absent or the environment is not writable (on Windows, whenever it has pip); in a uv project, print the `uv add` command that keeps them. `--dry-run` prints the wheel locations. |
+| `install ISO...` | Install dictionary wheels from the v1.1.0 release with `uv pip` bound to this interpreter, or its pip when uv is absent or the environment is not writable (on Windows, whenever it has pip); in a uv project, print the `uv add` command that keeps them. `--dry-run` prints the wheel locations. |
 | `languages [PATTERN]` | List dictionaries with accuracy, copy baseline, entries and variant. |
 | `lemma ISO [TOKEN...]` | Print one lemma per token; reads standard input, one token per line, when no token is given; a blank line stays blank (with `--json` an object of the empty token) and ends a sentence. `-q` drops the header, `--lookup-only` disables guesses, `--with-info`/`--json` add the source, `--entity`/`--protected` as in Python. |
 | `user-dict ...` | Manage [overrides](user-dictionary.md): `init`, `set`, `remove`, `import`, `list`, `history`, `rollback`, `status`, `verify`. |
@@ -149,9 +149,9 @@ and output are UTF-8 in every locale; `PYTHONIOENCODING` overrides that.
 ## C API
 
 The C library reads the same dictionaries without Python. The
-[v1.0.0 release](https://github.com/gulldan/udlex/releases/tag/v1.0.0) has it
-prebuilt for Linux (glibc 2.34 or later) and macOS, with the header, as
-`udlex-native-1.0.0-<platform>.tar.gz`. Or build it with Rust and Cargo:
+[v1.1.0 release](https://github.com/gulldan/udlex/releases/tag/v1.1.0) has it
+prebuilt for Linux (glibc 2.28 or later) and macOS, with the header, as
+`udlex-native-1.1.0-<platform>.tar.gz`. Or build it with Rust and Cargo:
 
 ```sh
 cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi

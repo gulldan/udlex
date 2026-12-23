@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     import argparse
     from collections.abc import Callable, Iterator
 
-DICTIONARY_VERSION = "1.0.0"
+DICTIONARY_VERSION = "1.1.0"
 """Release of the per-language dictionary wheels that ``udlex install`` fetches."""
 
 DICTIONARIES_VARIABLE = "UDLEX_DICTIONARIES"

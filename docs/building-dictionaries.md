@@ -84,7 +84,7 @@ ship when they gain on it.
 
 ## The release pipeline
 
-[`dictionaries/`](../dictionaries) holds the scripts that built the 224 v1.0.0
+[`dictionaries/`](../dictionaries) holds the scripts that built the 224 v1.1.0
 packages: download and verify every pinned input, split the UD 2.19
 treebanks, extract the dictionaries, choose the dictionary order and options
 on dev, package wheels and archives with their licenses, and score them. The

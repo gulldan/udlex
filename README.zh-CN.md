@@ -13,7 +13,7 @@ udlex 是一个基于词典的词形还原工具。它在由 Universal Dependenc
 
 ```sh
 uv add udlex
-uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v1.0.0/udlex_dict_eng_nc-1.0.0-py3-none-any.whl"
+uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v1.1.0/udlex_dict_eng_nc-1.1.0-py3-none-any.whl"
 uv run udlex lemma eng mice were running
 ```
 
@@ -22,15 +22,15 @@ aarch64）、macOS（arm64、x86_64）和 Windows（x86_64）构建 wheel。在�
 较旧的 Linux 和 Alpine）上 uv 会从源码构建，需要 Rust 1.89 或更高版本。
 
 引擎发布在 PyPI 上，词典不在。每种语言是
-[v1.0.0 发布版](https://github.com/gulldan/udlex/releases/tag/v1.0.0)中的一个独立
+[v1.1.0 发布版](https://github.com/gulldan/udlex/releases/tag/v1.1.0)中的一个独立
 wheel，用 wheel 地址执行 `uv add` 会像普通依赖一样把它写入 `uv.lock`。
 `uv run udlex install --dry-run fin rus` 打印任意语言的地址。
 `udlex install <iso> ...` 用 `uv pip`（没有 uv 时用 pip）把它们装进当前环境；在 uv
 项目中它会打印对应的 `uv add` 命令，因为 `uv sync` 会删除锁文件中没有的包。
 
-wheel 的文件名是 `udlex_dict_<iso>-1.0.0-py3-none-any.whl`，[非商业](#许可证)包
+wheel 的文件名是 `udlex_dict_<iso>-1.1.0-py3-none-any.whl`，[非商业](#许可证)包
 （例如英语）在代码后加 `_nc`。它们安装到 `udlex_bundle` 命名空间，`udlex.load`
-和命令行会自动找到。每个包也以 `udlex-dict-<iso>-1.0.0-bundle.tar.gz`（`-nc`
+和命令行会自动找到。每个包也以 `udlex-dict-<iso>-1.1.0-bundle.tar.gz`（`-nc`
 同理）发布，解压后得到 `bundle/<iso>`。多个归档可以解压到同一位置；没有安装词典
 wheel 时 udlex 读取 `./bundle`，也可以用 `UDLEX_BUNDLE` 指定目录，或调用
 `udlex.load(directory, iso)`。
@@ -97,7 +97,7 @@ uv run udlex --bundle example-bundle lemma -q eng cats mice
 
 ## 语言
 
-v1.0.0 发布版包含 224 种语言的词典，每种语言一个包。[语言表](docs/languages.md)
+v1.1.0 发布版包含 224 种语言的词典，每种语言一个包。[语言表](docs/languages.md)
 列出每个包的许可证、评测方式和准确率。
 
 ## 准确率
@@ -108,8 +108,8 @@ v1.0.0 发布版包含 224 种语言的词典，每种语言一个包。[语言�
 
 | 语言数 | 评测方式 | udlex，宏平均 % | 原样复制，% |
 | --- | --- | ---: | ---: |
-| 103 | 官方测试集 | 89.85 | 58.41 |
-| 109 | 二折估计（没有独立的测试集） | 73.87 | 57.54 |
+| 103 | 官方测试集 | 91.32 | 58.41 |
+| 109 | 二折估计（没有独立的测试集） | 80.43 | 57.54 |
 | 12 | 没有标准词元：未测量 | — | — |
 
 与其他词形还原工具在相同测试词上的比较（来自
@@ -119,21 +119,25 @@ v1.0.0 发布版包含 224 种语言的词典，每种语言一个包。[语言�
 
 | 系统 | 语言数 | 该系统，% | udlex，% |
 | --- | ---: | ---: | ---: |
-| Stanza | 65 | 95.32 | 93.81 |
-| UDPipe 2 | 77 | 94.48 | 93.47 |
-| Trankit | 46 | 91.32 | 94.44 |
-| UDPipe 1 | 44 | 91.36 | 95.16 |
-| simplemma | 33 | 90.75 | 95.44 |
-| spaCy sm | 17 | 89.55 | 95.77 |
-| spaCy lg | 17 | 90.63 | 95.77 |
-| spaCy trf | 7 | 93.98 | 97.14 |
-| LemmaGen3 | 16 | 82.27 | 96.33 |
-| CoreNLP | 1 | 96.37 | 97.87 |
+| Stanza | 65 | 95.32 | 94.72 |
+| UDPipe 2 | 77 | 94.48 | 94.28 |
+| Trankit | 46 | 91.32 | 95.25 |
+| UDPipe 1 | 44 | 91.36 | 95.93 |
+| simplemma | 33 | 90.75 | 95.90 |
+| spaCy sm | 17 | 89.55 | 96.21 |
+| spaCy lg | 17 | 90.63 | 96.21 |
+| spaCy trf | 7 | 93.98 | 97.80 |
+| LemmaGen3 | 16 | 82.27 | 96.80 |
+| CoreNLP | 1 | 96.37 | 98.26 |
 
-Stanza 和 UDPipe 2 比 udlex 高约 1 到 1.5 个百分点：它们是能看到整句和词性的神经
+Stanza 比 udlex 高 0.6 个百分点，UDPipe 2 高 0.2 个：它们是能看到整句和词性的神经
 网络模型。其余系统平均低于 udlex。
 
 ## 速度与内存
+
+以下数字是 udlex 1.0.0 及其词典包的结果。与 1.0.1 加这些包相比，udlex 1.1.0 加新包
+从 Python 调用时，每批 256 个词所用时间为 0.80 倍，逐词调用为 1.09 倍（212 种语言的
+几何平均）：新包查找的内容比以前多。
 
 所有系统都在同一台机器（AMD Ryzen 9 7950X，16 核，RTX 4090）上，用各系统支持的
 全部语言的 UD 2.19 已分词测试句测速。速度是各语言的中位数。“udlex 快多少倍”是
@@ -172,15 +176,14 @@ UDPipe 2 未测速。数字取决于 CPU 和词分布。数值取自
   `lemmatize` 传入 `context=True` 时按前后词、传入 `upos=` 时按给定词性，
   为其中一部分词形选择词元。
 - **未登录词** 用从树库学到的后缀规则猜测，前提是该包带有规则：此时
-  `udlex languages` 显示的模式为 `full` 或 `rules`。224 个包中有 90 个没有规则（包括
-  英语、德语、法语、西班牙语和俄语），会原样返回未登录词。猜测不如神经网络；传入
+  `udlex languages` 显示的模式为 `full` 或 `rules`。224 个包中有 21 个没有规则（包括
+  阿拉伯语和汉语），会原样返回未登录词。猜测不如神经网络；传入
   `use_rules=False`（命令行为 `--lookup-only`）可关闭猜测。
 - **准确率因语言而异**，从接近 100 % 到不足 50 %；使用前请查看
   [语言表](docs/languages.md)。109 种没有独立测试集的语言的准确率是二折估计，
-  多数基于小树库，另有 12 种语言完全没有标准词元。表中标为 2-fold‡ 的 13 个包会原样
-  返回每个词：其准确率即 *Copy* 一栏。
-- **少数词典很大。** 多数下载文件小于 0.2 MB，但芬兰语为 372 MB，在磁盘上占
-  954 MB；俄语占 342 MB，斯洛文尼亚语占 288 MB，波兰语占 181 MB。打开词典时会读取
+  多数基于小树库，另有 12 种语言完全没有标准词元。
+- **少数词典很大。** 半数下载文件小于 0.23 MB，但芬兰语为 373 MB，在磁盘上占
+  956 MB；俄语占 245 MB，波兰语占 181 MB，塞尔维亚语占 141 MB。打开词典时会读取
   全部内容。这部分内存是文件缓存：多个进程共享它，内存不足时系统会收回缓存，查找
   随之变慢。语言表列出每个下载文件的大小。
 - **部分数字带有探索性。** 对没有官方开发集的语言，开发集的替代方案是在第一次
@@ -198,16 +201,16 @@ UDPipe 2 未测速。数字取决于 CPU 和词分布。数值取自
   [docs.rs](https://docs.rs/udlex-rs)。
 - **C 库**：`cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`
   构建 `libudlex_capi`，头文件为 [`rust/capi/include/udlex.h`](rust/capi/include/udlex.h)；
-  [v1.0.0 发布版](https://github.com/gulldan/udlex/releases/tag/v1.0.0)提供 Linux 和
-  macOS 的预编译包（`udlex-native-1.0.0-*.tar.gz`）；见 [C API](docs/api.md#c-api)。
+  [v1.1.0 发布版](https://github.com/gulldan/udlex/releases/tag/v1.1.0)提供 Linux 和
+  macOS 的预编译包（`udlex-native-1.1.0-*.tar.gz`）；见 [C API](docs/api.md#c-api)。
 - **Go**：[gulldan/udlex-go](https://github.com/gulldan/udlex-go)。
 
 ## 许可证
 
 代码采用 [MIT](LICENSE) 许可证。
 
-每个词典包有自己的许可证，由其来源决定：v1.0.0 中有 184 个包采用 CC BY-SA
-（182 个为 4.0 版，2 个为 3.0 版），39 个采用 CC BY-NC-SA 4.0，1 个采用 CC BY 4.0。
+每个词典包有自己的许可证，由其来源决定：v1.1.0 中有 185 个包采用 CC BY-SA
+（184 个为 4.0 版，1 个为 3.0 版），39 个采用 CC BY-NC-SA 4.0。
 名称以 `-nc` 结尾的包仅限非商业用途。包内每张表保留其来源的许可证，`SOURCES.json`
 像 spaCy 的 `meta.json` 一样列出每个来源的 URL、版本、作者和许可证。分发词典时请
 保留其 `NOTICE` 和 `SOURCES.json` 并遵守其许可证。全部来源和包许可证见
