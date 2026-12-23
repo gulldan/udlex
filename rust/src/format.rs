@@ -3,10 +3,13 @@
 //! Compiled under every feature combination so the reader and the builder
 //! share them without depending on each other.
 
+#[cfg(kani)]
+mod proofs;
+
 /// The on-disk format a build writes; independent of the crate version.
 ///
-/// Format 5 adds the `hybrid` codec for `exact` and `lower`. What a reader
-/// accepts is [`FormatRange::READ`].
+/// Format 5 adds the `hybrid` codec for `exact`, `lower` and `external`. What
+/// a reader accepts is [`FormatRange::READ`].
 pub const FORMAT_VERSION: u32 = 5;
 
 /// The oldest compiled bundle this crate still opens.
@@ -352,7 +355,8 @@ impl BundleVariant {
 pub enum SelectionSample {
     /// A held-out development split of running text.
     Dev,
-    /// A deterministic form-disjoint holdout of the training signal.
+    /// A form-disjoint holdout of the training signal: named by receipts of
+    /// released dictionaries, no longer selected on.
     TrainCv,
 }
 
@@ -517,7 +521,62 @@ impl SelectionEvidence {
         self.profiles.as_ref()
     }
 
-    /// The variant this evidence ships, its hits, and the lead it had to clear.
+    /// What a build ships: the given words stay unless answers are proven better
+    /// without them, and the suffix rules stay when they gain at all.
+    pub(crate) fn shipped(&self, has_external: bool) -> BundleVariant {
+        let [identity, corpus, rules, lookup, full] = self.candidates;
+        let gaining = |rules: Candidate, words: Candidate| {
+            if rules.hits > words.hits {
+                rules
+            } else {
+                words
+            }
+        };
+        let mut shipped = gaining(full, lookup);
+        // A table can be at fault where the training words are not.
+        for simpler in [gaining(rules, corpus), corpus, identity] {
+            if self.proves(simpler, shipped) {
+                shipped = simpler;
+            }
+        }
+        match shipped.variant {
+            BundleVariant::Lookup if !has_external => BundleVariant::Corpus,
+            BundleVariant::Full if !has_external => BundleVariant::Rules,
+            variant => variant,
+        }
+    }
+
+    /// Whether the sample proves that one candidate answers better than another.
+    fn proves(&self, better: Candidate, than: Candidate) -> bool {
+        let place = |wanted: Candidate| {
+            let mut variants = BundleVariant::CANDIDATES.iter();
+            variants.position(|&variant| variant == wanted.variant)
+        };
+        let apart = self.profiles.as_ref().and_then(|profiles| {
+            let profile = profiles.get(place(better)?)?;
+            profile.rivals.get(place(than)?).copied()
+        });
+        let lead = better.hits.saturating_sub(than.hits);
+        lead > 0
+            && apart.is_some_and(|apart| {
+                lead as f64 >= self.sample.strictness() * (apart as f64).sqrt()
+            })
+    }
+
+    /// This evidence in a form that proves `variant`, if there is one: readers
+    /// derive the variant from a stored receipt and refuse any other.
+    #[cfg(feature = "train")]
+    pub(crate) fn receipt(self, variant: &str) -> Option<Self> {
+        let counts_only = Self {
+            profiles: None,
+            ..self
+        };
+        [self, counts_only]
+            .into_iter()
+            .find(|receipt| receipt.verdict().0.name() == variant)
+    }
+
+    /// The variant this evidence proves, its hits, and the lead it had to clear.
     ///
     /// A candidate must lead copying by `z * sqrt(b + c)` (paired `McNemar`).
     /// Without profiles the best such candidate wins, ties keeping the simpler;
@@ -946,6 +1005,79 @@ mod tests {
             candidates.try_into().expect("five candidates"),
             profiles.try_into().expect("five profiles"),
         )
+    }
+
+    #[cfg(feature = "train")]
+    #[test]
+    fn given_words_stay_until_dev_proves_answers_better_without_them() {
+        let shipped = |lost: u64, has_external| {
+            let with = 600_u64.saturating_sub(lost);
+            let hits = [500, 600, 600, with, with];
+            let rivals = [
+                [0, 100, 100, 100, 100],
+                [100, 0, 0, lost, lost],
+                [100, 0, 0, lost, lost],
+                [100, lost, lost, 0, 0],
+                [100, lost, lost, 0, 0],
+            ];
+            profiled(SelectionSample::Dev, 1000, 500, hits, [500; 5], rivals)
+                .expect("consistent counts")
+                .shipped(has_external)
+        };
+        assert_eq!(shipped(0, false), BundleVariant::Corpus);
+        assert_eq!(shipped(0, true), BundleVariant::Lookup);
+        assert_eq!(shipped(6, true), BundleVariant::Lookup);
+        assert_eq!(shipped(7, true), BundleVariant::Corpus);
+
+        // The words answer like copying or little worse: only the table is at fault.
+        let copied = |copied: u64| {
+            let hits = [copied, 600, 600, 500, 500];
+            let lost = copied - 600;
+            let rivals = [
+                [0, lost, lost, 120, 120],
+                [lost, 0, 0, 120, 120],
+                [lost, 0, 0, 120, 120],
+                [120, 120, 120, 0, 0],
+                [120, 120, 120, 0, 0],
+            ];
+            profiled(
+                SelectionSample::Dev,
+                1000,
+                copied,
+                hits,
+                [copied; 5],
+                rivals,
+            )
+            .expect("consistent counts")
+            .shipped(true)
+        };
+        assert_eq!(copied(600), BundleVariant::Corpus);
+        assert_eq!(copied(606), BundleVariant::Corpus);
+        assert_eq!(copied(607), BundleVariant::Identity);
+    }
+
+    #[cfg(feature = "train")]
+    #[test]
+    fn rules_ship_on_any_gain_and_the_receipt_keeps_what_readers_derive() {
+        let hits = [500, 600, 601, 600, 601];
+        let rivals = [
+            [0, 100, 101, 100, 101],
+            [100, 0, 1, 0, 1],
+            [101, 1, 0, 1, 0],
+            [100, 0, 1, 0, 1],
+            [101, 1, 0, 1, 0],
+        ];
+        let evidence = profiled(SelectionSample::Dev, 1000, 500, hits, [500; 5], rivals)
+            .expect("consistent counts");
+        assert_eq!(evidence.shipped(true), BundleVariant::Full);
+        assert_eq!(evidence.shipped(false), BundleVariant::Rules);
+        let has_profiles = |variant| {
+            let receipt = evidence.clone().receipt(variant)?;
+            Some(receipt.profiles().is_some())
+        };
+        assert_eq!(has_profiles("corpus"), Some(true));
+        assert_eq!(has_profiles("rules"), Some(false));
+        assert_eq!(has_profiles("full"), None);
     }
 
     #[test]

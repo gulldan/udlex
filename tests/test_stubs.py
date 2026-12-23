@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 from types import ModuleType
 
@@ -47,6 +48,13 @@ def test_the_module_exports_every_name_the_stub_declares() -> None:
         and not node.name.startswith("_")
     }
     assert declared <= _public(_udlex)
+
+
+def test_every_private_native_function_has_a_caller() -> None:
+    package = Path(_udlex.__file__).parent
+    source = "".join(path.read_text(encoding="utf-8") for path in package.glob("*.py"))
+    private = {name for name in vars(_udlex) if re.match("_[a-z]", name)}
+    assert {name for name in private if name not in source} == set()
 
 
 def test_the_stub_describes_every_member_of_lexicon() -> None:

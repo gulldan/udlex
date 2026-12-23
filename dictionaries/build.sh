@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build every dictionary package from the pinned public inputs, then score it.
-# Usage: dictionaries/build.sh DIR [DIR_WITH_1.0.0_DICTIONARIES]
-# Needs Python >= 3.11 with udlex 1.0.0 built from this checkout and pymorphy3 2.0.6.
+# Usage: dictionaries/build.sh DIR [DIR_WITH_THE_PREVIOUS_RELEASE]
+# Needs Python >= 3.11 with udlex built from this checkout and pymorphy3 2.0.6.
 set -eu
 dir=$1
 here=$(cd "$(dirname "$0")" && pwd)

@@ -1,38 +1,38 @@
-//! Context keys: exact-table rows that settle an ambiguous form by what the
-//! caller knows of its token — the UPOS tag, the previous or the next word.
+//! What the corpus shows of the context of its tokens.
 //!
 //! A form the training split saw with several lemmas always answers with the
-//! majority one. Where one feature of its occurrences reliably picks another
-//! lemma, the pair `form + feature` is filed in the exact table under a key
-//! no token can spell (see [`crate::format::context_key`]), and only a caller
-//! who passes context ever asks for it.
+//! majority one. Where the UPOS tag of its occurrences reliably picks another
+//! lemma, the pair `form + tag` is filed in the exact table under a key no token
+//! can spell (see [`crate::format::context_key`]), and only a caller who passes
+//! tags ever asks for it. What the neighbouring words say goes into a model of
+//! its own, [`crate::neighbours`].
 
 use std::collections::HashMap;
 
 use indexmap::{IndexMap, IndexSet};
 
 use super::corpus::{Line, lemma_of};
-use crate::format::{CONTEXT_NEXT, CONTEXT_PREVIOUS, CONTEXT_UPOS, context_key, neighbours};
+use crate::format::{CONTEXT_UPOS, context_key, neighbours};
 use crate::normalization::{Casing, nfc};
 use crate::probe::context_word;
-use crate::train::into_most_common;
+use crate::train::{Occurrence, into_most_common, validate_key};
 
-/// Feature prefixes in the order the reader asks them.
-const FEATURES: [&str; 3] = [CONTEXT_UPOS, CONTEXT_PREVIOUS, CONTEXT_NEXT];
 /// Observations a key needs: one occurrence is as likely chance as signal.
 const MIN_SUPPORT: u64 = 2;
 
-/// One scorable token: form, lemma and each feature, as interned ids.
+/// One scorable token: form, lemma, UPOS tag and neighbours, as interned ids.
 struct Row {
     form: u32,
     lemma: u32,
-    features: [Option<u32>; 3],
+    upos: Option<u32>,
+    previous: u32,
+    next: u32,
 }
 
 /// Every token the pairs learn from, with its features.
 ///
 /// Strings are interned: the corpus repeats them, and the rows of a
-/// multi-million-token treebank stay at 32 bytes each.
+/// multi-million-token treebank stay at 24 bytes each.
 pub(super) struct Observations {
     casing: Casing,
     strings: IndexSet<String>,
@@ -69,21 +69,35 @@ impl Observations {
                 .as_ref()
                 .and_then(|tags| tags.get(index))
                 .and_then(Option::as_deref);
-            let (Some(form), Some(lemma)) = (self.intern(&nfc(form)), self.intern(&nfc(lemma)))
-            else {
-                continue;
-            };
-            let features = [
-                upos.and_then(|tag| self.intern(tag)),
+            let upos = upos.and_then(|tag| self.intern(tag));
+            let (Some(form), Some(lemma), Some(previous), Some(next)) = (
+                self.intern(&nfc(form)),
+                self.intern(&nfc(lemma)),
                 self.intern(&context_word(previous, casing)),
                 self.intern(&context_word(next, casing)),
-            ];
+            ) else {
+                continue;
+            };
             self.rows.push(Row {
                 form,
                 lemma,
-                features,
+                upos,
+                previous,
+                next,
             });
         }
+    }
+
+    /// Every token with its lemma and its neighbours.
+    pub(super) fn occurrences(&self) -> impl Iterator<Item = Occurrence<'_>> + Clone {
+        self.rows.iter().filter_map(|row| {
+            Some([
+                self.string(row.form)?,
+                self.string(row.lemma)?,
+                self.string(row.previous)?,
+                self.string(row.next)?,
+            ])
+        })
     }
 
     /// The learned `key -> lemma` rows.
@@ -102,26 +116,17 @@ impl Observations {
             .filter(|(_, lemmas)| lemmas.len() > 1)
             .filter_map(|(form, lemmas)| Some((form, into_most_common(lemmas)?.0)))
             .collect();
-        let mut votes: IndexMap<(u32, usize, u32), IndexMap<u32, u64>> = IndexMap::new();
-        for row in self
-            .rows
-            .iter()
-            .filter(|row| majority.contains_key(&row.form))
-        {
-            for (feature, value) in row.features.iter().enumerate() {
-                if let Some(value) = value {
-                    bump(
-                        votes
-                            .entry((row.form, feature, *value))
-                            .or_default()
-                            .entry(row.lemma),
-                    );
-                }
+        let mut votes: IndexMap<(u32, u32), IndexMap<u32, u64>> = IndexMap::new();
+        for row in &self.rows {
+            if let Some(upos) = row.upos
+                && majority.contains_key(&row.form)
+            {
+                bump(votes.entry((row.form, upos)).or_default().entry(row.lemma));
             }
         }
         let mut keys = Vec::new();
         let mut key = String::new();
-        for ((form, feature, value), lemmas) in votes {
+        for ((form, upos), lemmas) in votes {
             let total: u64 = lemmas.values().sum();
             let Some((lemma, hits)) = into_most_common(lemmas) else {
                 continue;
@@ -132,16 +137,15 @@ impl Observations {
             {
                 continue;
             }
-            let (Some(form), Some(feature), Some(value), Some(lemma)) = (
-                self.string(form),
-                FEATURES.get(feature),
-                self.string(value),
-                self.string(lemma),
-            ) else {
+            let (Some(form), Some(upos), Some(lemma)) =
+                (self.string(form), self.string(upos), self.string(lemma))
+            else {
                 continue;
             };
-            context_key(&mut key, form, feature, value);
-            keys.push((key.clone(), lemma.to_owned()));
+            context_key(&mut key, form, CONTEXT_UPOS, upos);
+            if validate_key(&key).is_ok() {
+                keys.push((key.clone(), lemma.to_owned()));
+            }
         }
         keys
     }
@@ -180,8 +184,8 @@ mod tests {
     }
 
     #[test]
-    fn a_feature_that_picks_the_minority_lemma_becomes_a_key() {
-        // `стали` is mostly the verb; twice a noun after `Из`.
+    fn a_tag_that_picks_the_minority_lemma_becomes_a_key() {
+        // `стали` is mostly the verb; twice a noun.
         let verb = sentence(
             &["Они", "стали", "ждать"],
             &["они", "стать", "ждать"],
@@ -189,14 +193,15 @@ mod tests {
         );
         let noun = sentence(&["Из", "стали"], &["из", "сталь"], &["ADP", "NOUN"]);
         let keys = learned(&[verb.clone(), verb.clone(), verb, noun.clone(), noun]);
-        assert_eq!(
-            keys,
-            [
-                ("стали\u{1f}u:NOUN".to_owned(), "сталь".to_owned()),
-                ("стали\u{1f}p:из".to_owned(), "сталь".to_owned()),
-                ("стали\u{1f}n:</s>".to_owned(), "сталь".to_owned()),
-            ]
-        );
+        assert_eq!(keys, [("стали\u{1f}u:NOUN".to_owned(), "сталь".to_owned())]);
+    }
+
+    #[test]
+    fn a_tag_no_table_can_hold_gives_no_key() {
+        let verb = sentence(&["стали"], &["стать"], &["VERB"]);
+        let noun = sentence(&["стали"], &["сталь"], &["\n"]);
+        let keys = learned(&[verb.clone(), verb.clone(), verb, noun.clone(), noun]);
+        assert_eq!(keys, []);
     }
 
     #[test]

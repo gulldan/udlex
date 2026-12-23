@@ -4,8 +4,9 @@ Official split: a source order is fitted on training words whose form the rest
 of training does not hold (five folds), and replaces the declared order only
 when the full cascade, trained on train alone, is better on dev by an exact
 McNemar test at the policy's level and net gain. Options of the engine
-(lemma adapter, compound marker) pass the same gate one at a time. The package
-is then built with dev for its thresholds and refit; test is never read here.
+(lemma adapter, compound marker, surface case of names) pass the same gate one at
+a time. The package is then built with dev for its thresholds and refit; test is
+never read here.
 
 Two-fold languages keep the declared order, are scored fold by fold, and the
 package learns from the whole treebank. Where no dev split exists, a tenth of
@@ -35,28 +36,54 @@ from typing import TYPE_CHECKING, Any
 from common import (
     POLICY,
     SOURCES,
+    digest_bytes,
     jobs,
+    json_bytes,
     jsonl,
     license_class,
     nfc,
     read_json,
+    sha256,
     write_json,
     write_jsonl,
 )
 
 import udlex
+from udlex import _udlex
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 FOLDS = 5
 # Without a dev split, a tenth of the training documents stands in for one:
-# the engine's own train-only fallback holds out unseen forms only, which
-# hides what corpus lookup is worth and often selects copying.
+# the engine alone ships everything.
 CARVE_SHARE = 0.1
 MIN_CARVE_TOKENS = 2000
 MIN_STRIP_TOKENS = 5000
+# A few stressed words do not make stress a part of the spelling: an accent beside
+# a letter counts as written from one word in so many.
+WORDS_PER_ACCENT = 1000
 COMPOUND_MARKERS = "#_+"
+# Serbian in its two alphabets, Sanskrit in transliteration and in Devanagari.
+LATIN = "dž lj nj a b c č ć d đ e f g h i j k l m n o p r s š t u v z ž"
+CYRILLIC: dict[str, str] = dict(
+    zip(LATIN.split(), "џљњабцчћдђефгхијклмнопрсштувзж", strict=True)
+)
+CYRILLIC |= {
+    written: letter.upper()
+    for latin, letter in CYRILLIC.items()
+    for written in (latin.upper(), latin.capitalize())
+}
+IAST = "kh k gh g ṅ ch c jh j ñ ṭh ṭ ḍh ḍ ṇ th t dh d n ph p bh b m y r l v ś ṣ s h ḻ"
+CONSONANTS: dict[str, str] = dict(
+    zip(IAST.split(), "खकघगङछचझजञठटढडणथतधदनफपभबमयरलवशषसहळ", strict=True)
+)
+VOWELS = "ai au a ā i ī u ū ṛ ṝ ḷ ḹ e o"
+FIRST_VOWELS: dict[str, str] = dict(zip(VOWELS.split(), "ऐऔअआइईउऊऋॠऌॡएओ", strict=True))
+# A consonant is written with an a, and without a vowel it carries a virama.
+VOWEL_SIGNS: dict[str, str] = dict(
+    zip(VOWELS.split(), ["ै", "ौ", "", *"ािीुूृॄॢॣेो"], strict=True)
+)
 
 
 def license_of(source: dict, iso: str) -> str | None:
@@ -84,8 +111,8 @@ def candidates(iso: str, row: dict, work: Path) -> tuple[list[dict], list[dict]]
     policy = read_json(POLICY)
     included, excluded = [], []
     for source in read_json(SOURCES)["sources"]:
-        manifest = work / "pairs" / source["id"] / "manifest.json"
-        if not manifest.is_file() or iso not in read_json(manifest)["languages"]:
+        manifest = read_json(work / "pairs" / source["id"] / "manifest.json")
+        if iso not in manifest["languages"]:
             continue
         spdx = license_of(source, iso)
         entry = {
@@ -98,7 +125,7 @@ def candidates(iso: str, row: dict, work: Path) -> tuple[list[dict], list[dict]]
             ),
             "members": [source["id"]],
             "pairs": [str(work / "pairs" / source["id"] / f"{iso}.tsv.gz")],
-            "pairs_sha256": [read_json(manifest)["languages"][iso]["sha256"]],
+            "pairs_sha256": [manifest["languages"][iso]["sha256"]],
         }
         rule = policy["excluded_sources"].get(source["id"], [])
         if rule == "*" or iso in rule:
@@ -126,49 +153,75 @@ def candidates(iso: str, row: dict, work: Path) -> tuple[list[dict], list[dict]]
     return included, excluded
 
 
-def marks(sentences: list[dict]) -> tuple[set[str], set[str]]:
-    """Combining marks seen in training forms and in training lemmas."""
-    form_marks: set[str] = set()
-    lemma_marks: set[str] = set()
+def letters(sentences: list[dict]) -> tuple[set[str], set[str]]:
+    """Characters that training forms and training lemmas write."""
+    forms: Counter[str] = Counter()
+    lemmas: Counter[str] = Counter()
+    words = 0
     for sentence in sentences:
         for form, lemma in zip(sentence["tokens"], sentence["lemmas"], strict=True):
             if lemma is None:
                 continue
-            form_marks.update(
-                c
-                for c in unicodedata.normalize("NFD", form)
-                if unicodedata.category(c) == "Mn"
-            )
-            lemma_marks.update(
-                c
-                for c in unicodedata.normalize("NFD", lemma)
-                if unicodedata.category(c) == "Mn"
-            )
-    return form_marks, lemma_marks
+            words += 1
+            forms.update(set(nfc(form)))
+            lemmas.update(set(nfc(lemma)))
+
+    def written(seen: Counter[str]) -> set[str]:
+        return {
+            c
+            for c, count in seen.items()
+            if unicodedata.combining(c) < 200 or count * WORDS_PER_ACCENT >= words
+        }
+
+    return written(forms), written(lemmas)
 
 
 def stripper(allowed: set[str] | None) -> Callable[[str], str]:
-    """Drop combining marks the treebank never writes (stress, vowel length)."""
+    """Drop combining marks the treebank never writes (stress, vowel length).
+
+    A mark inside a letter does not vouch for the same mark apart from one: a
+    single Greek `ά` in a Ukrainian treebank says nothing about the stress in `ма́ти`.
+    The vowel signs of a script the treebank never uses stay, they are letters there.
+    """
     if allowed is None:
         return lambda value: value
-    drop = re.compile(
-        "["
-        + "".join(re.escape(c) for c in nonspacing_marks() if c not in allowed)
-        + "]"
+    scripts = {"COMBINING", "VARIATION", *map(script, allowed)}
+    inside = unwritten(
+        {m for c in allowed for m in unicodedata.normalize("NFD", c)}, scripts
     )
+    apart = unwritten(allowed, scripts)
 
     def strip(value: str) -> str:
         if value.isascii():
             return value
         decomposed = unicodedata.normalize("NFD", value)
-        return nfc(drop.sub("", decomposed)) if drop.search(decomposed) else value
+        if not inside.isdisjoint(decomposed):
+            value = nfc("".join(c for c in decomposed if c not in inside))
+        if apart.isdisjoint(value):
+            return value
+        return nfc("".join(c for c in value if c not in apart))
 
     return strip
 
 
+def script(character: str) -> str:
+    """First word of a character's name, COMBINING for the marks scripts share."""
+    return unicodedata.name(character, "").split(" ")[0]
+
+
+def unwritten(allowed: set[str], scripts: set[str]) -> frozenset[str]:
+    """Nonspacing marks outside `allowed`: accents, and any mark of these scripts."""
+    return frozenset(
+        c
+        for c in nonspacing_marks()
+        if c not in allowed
+        and (unicodedata.combining(c) >= 200 or script(c) in scripts)
+    )
+
+
 @functools.cache
 def nonspacing_marks() -> tuple[str, ...]:
-    """Every Unicode nonspacing mark, for the stripping pattern."""
+    """Every Unicode nonspacing mark."""
     return tuple(
         c for c in map(chr, range(0x110000)) if unicodedata.category(c) == "Mn"
     )
@@ -183,9 +236,13 @@ def lines(path: str) -> Iterator[tuple[str, str, int]]:
 
 
 def resolve(
-    paths: list[str], allowed: tuple[set[str], set[str]] | None
+    paths: list[str],
+    allowed: tuple[set[str], set[str]] | None,
+    treebank: Counter[str],
 ) -> dict[str, str]:
     """One lemma per form: most analyses, then most frequent lemma, then shortest.
+
+    A lemma's frequency in the treebank counts before that in the source.
 
     Streams the sorted tables twice instead of holding a counter per form, so a
     source with tens of millions of forms fits in memory.
@@ -193,27 +250,27 @@ def resolve(
     by their winners' counts, not by summed counts; exact for unstripped forms.
     """
     strip_form, strip_lemma = (stripper(a) for a in (allowed or (None, None)))
+    strip_lemma = functools.cache(strip_lemma)  # A lemma repeats in many rows.
     frequency: Counter[str] = Counter()
     for path in paths:
         for _, lemma, count in lines(path):
             frequency[strip_lemma(lemma)] += count
     best: dict[str, tuple[str, int]] = {}
+
+    def rank(lemma: str, count: int) -> tuple[int, int, int, int]:
+        return count, treebank[lemma], frequency[lemma], -len(lemma)
+
     merged = heapq.merge(*(lines(p) for p in paths), key=lambda row: (row[0], row[1]))
     for form, group in itertools.groupby(merged, key=lambda row: row[0]):
         votes: dict[str, int] = {}
         for _, raw, count in group:
-            lemma = sys.intern(strip_lemma(raw))
+            lemma = strip_lemma(raw)
             votes[lemma] = votes.get(lemma, 0) + count
-        winner = max(votes, key=lambda y: (votes[y], frequency[y], -len(y)))
+        winner, count = max(votes.items(), key=lambda vote: rank(*vote))
         key = strip_form(form)
         rival = best.get(key)
-        rank = (votes[winner], frequency[winner], -len(winner))
-        if (
-            key
-            and winner
-            and (not rival or rank > (rival[1], frequency[rival[0]], -len(rival[0])))
-        ):
-            best[key] = (winner, votes[winner])
+        if key and winner and (not rival or rank(winner, count) > rank(*rival)):
+            best[key] = (winner, count)
     return {form: lemma for form, (lemma, _) in best.items()}
 
 
@@ -376,6 +433,8 @@ def build(
         name=row["iso639_3"],
         language=row["language"],
         iso639_3=row["iso639_3"],
+        context_keys=train is not None,
+        guesser=train is not None,
         **options,
     )
 
@@ -407,37 +466,23 @@ def prepare_tables(
     train: list[dict] | None,
     out: Path,
     wanted: set[str] | frozenset[str] = frozenset(),
+    rewrite: Callable[[str], str] | None = None,
 ) -> list[dict[str, str]]:
-    """Resolve every source with the training split's mark inventory.
+    """Resolve every source with the marks of the training split.
 
-    Full tables go to disk for the engine, reused while their inputs and mark
-    inventory stay the same; only ``wanted`` forms stay in memory.
+    Full tables go to disk for the engine; only ``wanted`` forms stay in memory.
     """
     tokens = sum(y is not None for s in train or () for y in s["lemmas"])
     # A small treebank need not show every mark of the language's spelling.
-    allowed = marks(train) if train and tokens >= MIN_STRIP_TOKENS else None
-    key = {
-        "marks": [sorted(m) for m in allowed] if allowed else None,
-        "pairs_sha256": None,
-    }
+    allowed = letters(train) if train and tokens >= MIN_STRIP_TOKENS else None
+    lemmas = Counter(nfc(y) for s in train or () for y in s["lemmas"] if y)
     maps = []
     for source in sources:
-        path, receipt = out / f"{source['id']}.tsv", out / f"{source['id']}.json"
-        key["pairs_sha256"] = source["pairs_sha256"]
-        if receipt.is_file() and read_json(receipt)["key"] == key:
-            source["rows"] = read_json(receipt)["rows"]
-            kept = {}
-            with path.open(encoding="utf-8") as stream:
-                for line in stream:
-                    form, lemma = line.rstrip("\n").split("\t")
-                    if form in wanted:
-                        kept[form] = lemma
-            maps.append(kept)
-            continue
-        table = resolve(source["pairs"], allowed)
-        write_table(table, path)
+        table = resolve(source["pairs"], allowed, lemmas)
+        if rewrite:
+            table |= {rewrite(form): rewrite(lemma) for form, lemma in table.items()}
+        write_table(table, out / f"{source['id']}.tsv")
         source["rows"] = len(table)
-        write_json(receipt, {"key": key, "rows": len(table)})
         maps.append({f: table[f] for f in wanted if f in table})
         del table
     return maps
@@ -494,6 +539,46 @@ def gate(base: list[bool], other: list[bool]) -> dict:
     }
 
 
+def cyrillic(word: str) -> str:
+    """A Serbian word in the other of its two alphabets."""
+    return re.sub("|".join(CYRILLIC), lambda match: CYRILLIC[match[0]], word)
+
+
+def devanagari(word: str) -> str:
+    """A transliterated Sanskrit word as most texts write it."""
+
+    def syllable(match: re.Match[str]) -> str:
+        consonant, vowel, first = match.groups()
+        if first:
+            return FIRST_VOWELS[first]
+        return CONSONANTS[consonant] + (VOWEL_SIGNS[vowel] if vowel else "्")
+
+    vowels = "|".join(FIRST_VOWELS)
+    pattern = f"({'|'.join(CONSONANTS)})({vowels})?|({vowels})"
+    # The treebank writes a nasal vowel as ṁ and has its ḷ and ṝ spoilt.
+    word = word.replace("m̐", "ṁ").replace("k\uffb1", "kḷ")
+    word = word.translate(str.maketrans("\uffb1\uffde", "ḻṝ"))
+    word = re.sub(pattern, syllable, word)
+    return word.translate(str.maketrans("ṃṁḥ'", "ंँःऽ"))
+
+
+# The treebanks of these languages use one script, their readers mostly the other.
+OTHER_SCRIPT = {"san": devanagari, "srp": cyrillic}
+
+
+def in_both_scripts(path: Path, rewrite: Callable[[str], str], folder: Path) -> Path:
+    """One split with every sentence also in the other script of the language."""
+    sentences = []
+    for sentence in jsonl(path):
+        other = {
+            key: [word and rewrite(word) for word in sentence[key]]
+            for key in ("tokens", "lemmas")
+        }
+        sentences += [sentence, sentence | other]
+    write_jsonl(folder / path.name, sentences)
+    return folder / path.name
+
+
 def select_official(
     row: dict, sources: list[dict], excluded: list[dict], work: Path
 ) -> dict:
@@ -502,7 +587,12 @@ def select_official(
     root = work / "build" / iso
     splits = work / "splits" / iso
     train_path, dev_path = splits / "train.jsonl", splits / "dev.jsonl"
-    train, dev = jsonl(train_path), jsonl(dev_path)
+    # The gates count each word once, as the treebank writes it.
+    dev = jsonl(dev_path)
+    if rewrite := OTHER_SCRIPT.get(iso):
+        train_path = in_both_scripts(train_path, rewrite, root)
+        dev_path = in_both_scripts(dev_path, rewrite, root)
+    train = jsonl(train_path)
     carved = not any(y is not None for s in dev for y in s["lemmas"])
     if carved:
         train_path, dev_path = fit_inputs(train, root, "fit")
@@ -511,7 +601,7 @@ def select_official(
     # from it, so the dev they are scored on stays unseen.
     trial_train, trial_dev = fit_inputs(train, root, "trial")
     votes = residual_votes(train)
-    maps = prepare_tables(sources, train, root / "tables", set(votes))
+    maps = prepare_tables(sources, train, root / "tables", set(votes), rewrite)
     names = [s["id"] for s in sources]
     policies = learn(maps, votes) if sources else {"declared": []}
     tables = {s["id"]: root / "tables" / f"{s['id']}.tsv" for s in sources}
@@ -579,7 +669,8 @@ def dev_gate(
         arm = max(accepted, key=lambda k: trials[k]["net"])
         chosen, base = trials[arm]["order"], vectors[arm]
     candidates: dict[str, dict[str, object]] = {
-        "lemma_adapter": {"lemma_adapter": True}
+        "lemma_adapter": {"lemma_adapter": True},
+        "token_case": {"token_case": "surface"},
     }
     if marker := compound_marker(train):
         candidates["compound_marker"] = {"compound_marker": marker}
@@ -624,7 +715,7 @@ def select_twofold(row: dict, sources: list[dict], work: Path) -> dict:
 
 
 def select_dictionary_only(row: dict, sources: list[dict], work: Path) -> dict:
-    """No gold lemmas: the first dictionary trains the rules, the rest are lookups."""
+    """No gold lemmas: tables, and suffix rules that lead only to their lemmas."""
     root = work / "build" / row["iso639_3"]
     prepare_tables(sources, None, root / "tables")
     tables = [(s["id"], root / "tables" / f"{s['id']}.tsv") for s in sources]
@@ -651,13 +742,30 @@ def outcome_record(outcome: udlex.Outcome) -> dict:
     }
 
 
+def inputs_digest(row: dict, sources: list[dict]) -> str:
+    """What a decision rests on: the data, the gate, this code and the engine."""
+    # The engine's version stays the same between releases, its file does not.
+    code = (__file__, Path(__file__).with_name("common.py"), _udlex.__file__)
+    parts = [
+        row,
+        [{k: v for k, v in s.items() if k != "pairs"} for s in sources],
+        read_json(POLICY)["gate"],
+        [sha256(Path(p)) for p in code],
+    ]
+    return digest_bytes(json_bytes(parts))
+
+
 def run(iso: str, row: dict, work: Path) -> str:
     """Select and build one language; the decision file marks completion."""
-    out = work / "build" / iso / "decision.json"
-    if out.is_file():
-        return f"{iso} cached"
+    folder = work / "build" / iso
+    out = folder / "decision.json"
     try:
         sources, excluded = candidates(iso, row, work)
+        inputs = inputs_digest(row, sources + excluded)
+        if out.is_file() and read_json(out).get("inputs") == inputs:
+            return f"{iso} cached"
+        if folder.exists():
+            shutil.rmtree(folder)
         if row["mode"] == "official":
             decision = select_official(row, sources, excluded, work)
         elif row["mode"] == "twofold":
@@ -671,6 +779,7 @@ def run(iso: str, row: dict, work: Path) -> str:
             "mode": row["mode"],
             "sources": sources,
             "excluded": excluded,
+            "inputs": inputs,
         }
         write_json(out, decision)
     except Exception:  # noqa: BLE001 - one language must not stop the others
@@ -696,11 +805,17 @@ def main() -> None:
         if row["mode"] in args.modes and (not args.languages or iso in args.languages)
     ]
     todo.sort(key=lambda iso: (args.modes.index(roster[iso]["mode"]), iso))
+    failed = []
     with ProcessPoolExecutor(max_workers=jobs()) as pool:
-        for message in pool.map(
-            run, todo, [roster[i] for i in todo], [args.work] * len(todo)
-        ):
+        rows = [roster[iso] for iso in todo]
+        messages = pool.map(run, todo, rows, [args.work] * len(todo))
+        for iso, message in zip(todo, messages, strict=True):
             print(message, flush=True)
+            if message.startswith(f"{iso} FAILED"):
+                failed.append(iso)
+    # Packaging leaves out a language without a decision, so stop before it.
+    if failed:
+        sys.exit(f"{len(failed)} of {len(todo)} languages failed: {' '.join(failed)}")
 
 
 if __name__ == "__main__":

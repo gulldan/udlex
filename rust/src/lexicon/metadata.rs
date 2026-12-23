@@ -94,6 +94,11 @@ pub struct Meta {
     /// Runtime files tied to this generation by size and SHA-256.
     #[serde(default)]
     pub files: BTreeMap<String, FileIntegrity>,
+    /// Learned models beside the tables, by file name: `guesser.bin` and
+    /// `neighbours.bin`. Apart from `files`, of which readers up to 1.0.1 accept
+    /// no others.
+    #[serde(default)]
+    pub models: BTreeMap<String, FileIntegrity>,
     /// How each compiled lookup table is encoded, keyed by table name; a
     /// missing entry means the double array.
     #[serde(default)]
@@ -120,8 +125,9 @@ pub struct Meta {
     #[serde(default)]
     pub beats_baseline: Option<bool>,
     /// What the selection sample measured for every lattice candidate; the
-    /// reader re-derives `variant` from it.
-    #[serde(default)]
+    /// reader re-derives `variant` from it. Stored as `measured` when readers
+    /// up to 1.0.1 would derive another one.
+    #[serde(default, alias = "measured")]
     pub selection: Option<SelectionRecord>,
     /// Span-path case convention: `transfer` (default when absent) carries
     /// surface casing onto all-lowercase answers, `verbatim` returns table
@@ -273,7 +279,7 @@ pub(super) fn validate_meta(
     let Some(generation) = meta.generation.as_deref() else {
         return Err(Error::Invalid {
             path: path.to_owned(),
-            message: "format-3 metadata must name its immutable generation".to_owned(),
+            message: "metadata must name its immutable generation".to_owned(),
         });
     };
     if !valid_generation_id(generation) {
@@ -422,7 +428,10 @@ fn validate_selection(meta: &Meta, path: &Path, variant: BundleVariant) -> Resul
     }
     .ok_or_else(|| invalid("selection counts are not internally consistent".to_owned()))?;
     let (chosen, _hits, _lead) = evidence.verdict();
-    if chosen != variant {
+    let has_external = meta.entries.get("external").is_some_and(|&rows| rows > 0);
+    // Only the pairwise counters show that given words stayed unproven.
+    let kept = recorded != 0 && evidence.shipped(has_external) == variant;
+    if chosen != variant && !kept {
         return Err(invalid(format!(
             "selection evidence chooses {:?}, metadata ships {:?}",
             chosen.name(),

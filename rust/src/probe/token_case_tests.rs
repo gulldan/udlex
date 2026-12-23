@@ -84,6 +84,19 @@ fn surface_case_restores_a_mid_sentence_rule_answer_and_keep_does_not() {
 }
 
 #[test]
+fn a_decomposed_word_keeps_the_same_capitals_as_a_composed_one() {
+    let tables = Stub::default();
+    for word in ["K\u{f6}ln-Mitarbeitern", "Ko\u{308}ln-Mitarbeitern"] {
+        assert_eq!(
+            answer(&tables, word, false, true).0,
+            "K\u{f6}ln-Mitarbeiter"
+        );
+        let span = span_lemma_with_info(&tables, word, &[], None, false, Options::default());
+        assert_eq!(span.lemma, "K\u{f6}ln-Mitarbeiter");
+    }
+}
+
+#[test]
 fn surface_case_copies_only_the_shared_prefix_of_a_lowered_answer() {
     let tables = Stub {
         external: Some(("рівненщини", "рівненщина")),

@@ -7,16 +7,11 @@ directory keeps best-effort discovery.
 
 from __future__ import annotations
 
-import stat
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from udlex._io import (
-    _is_reparse_point,
-    read_bounded_regular,
-    recover_bundle_transactions,
-    strict_json_loads,
-)
+from udlex._io import read_bounded_regular, strict_json_loads
 from udlex._udlex import languages
 from udlex.language_codes import LANGUAGE_REQUEST_ALIASES
 from udlex.language_codes import valid_iso as _valid_iso
@@ -31,11 +26,27 @@ __all__ = ["is_manifested", "locate", "read", "resolve", "suggest"]
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 
 
-def read(directory: Path) -> tuple[Language, ...]:
+def wheel_code(name: str, directory: Path) -> str | None:
+    """Return the ISO 639-3 code of the installed wheel that answers ``name``.
+
+    Such a request reads no other wheel: another one may be half installed.
+    """
+    codes = [name]
+    if not (directory / name).exists():  # a real config wins over an alias
+        codes.append(LANGUAGE_REQUEST_ALIASES.get(name, name))
+    for code in codes:
+        manifest = directory / ".manifests" / f"udlex_dict_{code}.json"
+        if _valid_iso(code) and manifest.is_file():
+            return code
+    return None
+
+
+def read(directory: Path, own: str | None = None) -> tuple[Language, ...]:
     """List the languages a bundle can lemmatise, ordered by ISO 639-3 code.
 
     Args:
         directory: A bundle directory.
+        own: Read only this code when a wheel of its own is installed.
 
     Returns:
         One entry per language. A manifest-backed V1 bundle requires every
@@ -45,8 +56,7 @@ def read(directory: Path) -> tuple[Language, ...]:
     """
     if not directory.is_dir():
         return ()
-    recover_bundle_transactions(directory)
-    listed = tuple(languages(str(directory)))
+    listed = tuple(languages(str(directory), own))
     seen: dict[str, str] = {}
     for language in listed:
         if (previous := seen.get(language.iso639_3)) and previous != language.lexicon:
@@ -64,15 +74,14 @@ def locate(name: str, directory: Path) -> Path | None:
     """Find the lexicon directory a name refers to.
 
     Args:
-        name: An ISO 639-3 code such as ``rus``, a treebank name such as
-            ``ru_taiga``, or a path to a lexicon directory.
+        name: An ISO 639-3 code such as ``rus``, the name of a lexicon you
+            built, or a path to a lexicon directory.
         directory: The bundle to search.
 
     Returns:
         The declared lexicon directory, an explicit external/scratch path, or
         ``None`` when a manifest-backed bundle declares no such language.
     """
-    recover_bundle_transactions(directory)
     candidate = Path(name)
     normal_component = name == candidate.name and name not in {"", ".", ".."}
     explicit = not normal_component and candidate.is_dir()
@@ -80,12 +89,15 @@ def locate(name: str, directory: Path) -> Path | None:
         return candidate  # independent of the selected bundle
 
     manifested = is_manifested(directory)
-    listed = read(directory)
+    own = wheel_code(name, directory)
+    listed = read(directory, own)
     manifested = manifested or is_manifested(directory)
     if not manifested and normal_component and (directory / name).is_dir():
         # Scratch bundle: direct config lookup keeps the loader's diagnostics.
         return directory / name
-    if found := _locate_in(name, candidate, directory, listed, explicit=explicit):
+    if found := _locate_in(
+        own or name, candidate, directory, listed, explicit=explicit
+    ):
         return found
 
     # Only a scratch directory accepts an undeclared path.
@@ -121,8 +133,9 @@ def _locate_in(
 
 def resolve(name: str, directory: Path) -> str:
     """Resolve a compatibility alias; a real ISO/config in the bundle always wins."""
-    listed = read(directory)
-    return _resolve_from(name, directory, listed)
+    return wheel_code(name, directory) or _resolve_from(
+        name, directory, read(directory)
+    )
 
 
 def suggest(name: str, listed: Iterable[Language]) -> str | None:
@@ -156,7 +169,7 @@ def _resolve_from(name: str, directory: Path, listed: tuple[Language, ...]) -> s
         for manifest in _manifest_paths(directory):
             payload = strict_json_loads(
                 read_bounded_regular(
-                    manifest,
+                    manifest.resolve(),
                     MAX_MANIFEST_BYTES,
                     description="bundle manifest",
                 ),
@@ -201,49 +214,32 @@ def is_manifested(directory: Path) -> bool:
     return False
 
 
-def _manifest_paths(directory: Path) -> tuple[Path, ...]:  # noqa: C901
+def _manifest_paths(directory: Path) -> tuple[Path, ...]:
     """Return the root manifest or the strict set of installed-wheel manifests."""
     root = directory / "manifest.json"
     wheel_root = directory / ".manifests"
-    try:
-        root.lstat()
-    except FileNotFoundError:
-        has_root = False
-    else:
-        has_root = True
-    try:
-        wheel_meta = wheel_root.lstat()
-    except FileNotFoundError:
-        wheel_meta = None
-    if has_root and wheel_meta is not None:
+    has_root, has_wheels = os.path.lexists(root), os.path.lexists(wheel_root)
+    if has_root and has_wheels:
         msg = f"{directory}: root manifest and wheel manifests cannot coexist"
         raise ValueError(msg)
     if has_root:
         return (root,)
-    if wheel_meta is None:
+    if not has_wheels:
         return ()
-    reparse = _is_reparse_point(wheel_meta)
-    if (
-        not stat.S_ISDIR(wheel_meta.st_mode)
-        or stat.S_ISLNK(wheel_meta.st_mode)
-        or reparse
-    ):
-        msg = f"{wheel_root}: wheel manifest container must be a real directory"
+    if not wheel_root.is_dir():
+        msg = f"{wheel_root}: wheel manifest container must be a directory"
         raise ValueError(msg)
     paths: list[Path] = []
     for path in sorted(wheel_root.iterdir(), key=lambda item: item.name):
-        metadata = path.lstat()
         name = path.name
+        if name.startswith("."):  # macOS adds ._* and .DS_Store
+            continue
         expected_name = (
             name.startswith("udlex_dict_")
             and name.endswith(".json")
             and _valid_iso(name.removeprefix("udlex_dict_").removesuffix(".json"))
         )
-        if (
-            not expected_name
-            or not stat.S_ISREG(metadata.st_mode)
-            or stat.S_ISLNK(metadata.st_mode)
-        ):
+        if not expected_name or not path.is_file():
             msg = f"{path}: unexpected wheel manifest entry"
             raise ValueError(msg)
         paths.append(path)

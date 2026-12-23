@@ -44,31 +44,35 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path)
     args = parser.parse_args()
-    catalog = read_json(args.release / "DICTIONARIES.json")["dictionaries"]
+    release = read_json(args.release / "DICTIONARIES.json")
     evaluation = read_json(args.release / "evaluation.json")
+    previous = evaluation["previous"]
     scores = {r["iso639_3"]: r for r in evaluation["languages"]}
     lines = [
         "# Dictionary packages and their accuracy",
         "",
         (
             "Exact lemma match on gold tokens. `test`: official test split;"
-            " `2-fold`: two halves of a test-only treebank. 1.0.0 values marked `*`"
-            " come from a dictionary that learned from the scored sentences."
+            " `2-fold`: two halves of a treebank without separate test data."
+            f" `New` is release {release['dictionary_version']}, and {previous} is the"
+            " release before it, with `*` where its dictionary learned from the"
+            " scored sentences."
         ),
         "",
         (
             "Macro averages; each row compares systems on one language set. The"
-            " right half is the subset that has a 1.0.0 dictionary."
+            f" right half is the subset whose {previous} dictionary did not learn from"
+            " the scored sentences."
         ),
         "",
         (
-            "| Group | Languages | New | Copy | With 1.0.0 | New | 1.0.0 | Copy |"
-            " New better / worse |"
+            f"| Group | Languages | New | Copy | With {previous} | New | {previous} |"
+            " Copy | New better / worse |"
         ),
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name, group in evaluation["summary"].items():
-        both = group["with_1.0.0"]
+        both = group["with_previous"]
         old = both["macro"] or {"new": None, "old": None, "copy": None}
         cells = [
             "—" if old[s] is None else f"{old[s]:.2f}" for s in ("new", "old", "copy")
@@ -82,11 +86,11 @@ def main() -> None:
         "",
         (
             "| ISO | Language | Eval | Treebank | Package | Dictionaries |"
-            " Excluded | Order | New | 1.0.0 | Copy | Tokens |"
+            f" Excluded | Order | New | {previous} | Copy | Tokens |"
         ),
         "| --- | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
     ]
-    for entry in catalog:
+    for entry in release["dictionaries"]:
         iso = entry["iso639_3"]
         score = scores.get(iso)
         corpus = entry["corpus"]

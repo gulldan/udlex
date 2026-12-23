@@ -1,28 +1,29 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::MaybeUninit;
-use std::sync::{Mutex, OnceLock, PoisonError};
 
-use super::codec::{Codec, table_codec};
+use super::codec::table_codec;
 use super::{
     Deref, DoubleArray, Error, FileIntegrity, Meta, OFFSET_WIDTH, Path, PathBuf, Result, Rule, SEP,
-    VALUE_WIDTH, expected_file, map_verified_file, open_encoded,
+    VALUE_WIDTH, expected_file, map_verified_file,
 };
 use memmap2::Mmap;
 
+mod automaton;
 mod hybrid;
 mod inline_codec;
 mod map;
+#[cfg(kani)]
+mod proofs;
 mod validation;
 
+pub(super) use automaton::{has_footer, measure};
 pub(super) use hybrid::Hit as HybridHit;
 pub(super) use hybrid::HybridTable;
 #[cfg(feature = "train")]
 pub use hybrid::SPLIT_BYTES;
 #[cfg(feature = "train")]
 pub use hybrid::build_hybrid;
-#[cfg(all(test, feature = "train"))]
+#[cfg(any(kani, all(test, feature = "train")))]
 pub(super) use inline_codec::decode_varint;
 pub(super) use inline_codec::lookup as lookup_inline;
 pub(super) use map::CachedMap;
@@ -164,98 +165,6 @@ pub(super) fn da_search_units(units: &[u8], prefix: Option<u8>, key: &[u8]) -> O
     Some(unit & 0x7FFF_FFFF)
 }
 
-/// One node of a finite-state map, part-way through being measured; decoded
-/// once on push.
-struct Frame<'f> {
-    /// The node itself.
-    node: fst::raw::Node<'f>,
-    /// Which of its transitions to descend next.
-    next: usize,
-    /// The largest value reachable from here, so far.
-    best: u64,
-    /// The output on the transition that led here from the parent.
-    edge: u64,
-}
-
-/// Hashes an address with one multiply; addresses are not adversarial, and
-/// `SipHash` was a quarter of opening a Finnish lexicon.
-#[derive(Default)]
-pub struct AddressHasher(u64);
-
-impl Hasher for AddressHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.write_u64(u64::from(byte));
-        }
-    }
-
-    fn write_u64(&mut self, value: u64) {
-        let mixed = (self.0 ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.0 = mixed ^ (mixed >> 32);
-    }
-
-    fn write_usize(&mut self, value: usize) {
-        self.write_u64(value as u64);
-    }
-}
-
-/// The largest value any key in a finite-state map carries.
-///
-/// Memoised per node instead of streaming every key (2.2x–32x faster on
-/// shipped bundles); the graph is acyclic, so the walk terminates.
-pub(super) fn max_output(fsa: &fst::raw::Fst<Bytes>) -> u64 {
-    // What a key is worth if it ends here: nothing unless the node is final.
-    let stops_at = |node: &fst::raw::Node<'_>| {
-        if node.is_final() {
-            node.final_output().value()
-        } else {
-            0
-        }
-    };
-
-    let mut measured: HashMap<fst::raw::CompiledAddr, u64, BuildHasherDefault<AddressHasher>> =
-        HashMap::default();
-    let root = fsa.root();
-    let mut stack = vec![Frame {
-        best: stops_at(&root),
-        node: root,
-        next: 0,
-        edge: 0,
-    }];
-    while let Some(frame) = stack.last_mut() {
-        if frame.next < frame.node.len() {
-            let transition = frame.node.transition(frame.next);
-            frame.next = frame.next.saturating_add(1);
-            if let Some(&known) = measured.get(&transition.addr) {
-                // Saturating, so a corrupt sum fails the caller's range check.
-                frame.best = frame.best.max(transition.out.value().saturating_add(known));
-            } else {
-                let node = fsa.node(transition.addr);
-                stack.push(Frame {
-                    best: stops_at(&node),
-                    node,
-                    next: 0,
-                    edge: transition.out.value(),
-                });
-            }
-            continue;
-        }
-        let Some(finished) = stack.pop() else {
-            break;
-        };
-        let Some(parent) = stack.last_mut() else {
-            return finished.best;
-        };
-        measured.insert(finished.node.addr(), finished.best);
-        parent.best = parent.best.max(finished.edge.saturating_add(finished.best));
-    }
-    0
-}
-
 /// What a table lookup produced.
 pub enum Found<'a> {
     /// A string identifier, to be resolved against the string table.
@@ -273,7 +182,7 @@ const PREFIXED_STACK_BYTES: usize = 256;
 /// Writes `prefix` then `key` into a stack buffer that was never zeroed.
 ///
 /// `None` when the buffer is too small; the caller spills to the heap.
-pub(super) fn assemble_key<'stack>(
+fn assemble_key<'stack>(
     prefix: u8,
     key: &[u8],
     stack: &'stack mut [MaybeUninit<u8>],
@@ -356,7 +265,7 @@ impl Table {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::items_after_test_module)]
 mod prefixed_key_tests {
     use super::{
         Bytes, Cow, DoubleArray, Found, MaybeUninit, PREFIXED_STACK_BYTES, Table, da_offset,
@@ -476,156 +385,6 @@ mod prefixed_key_tests {
                 assert!(table.get_prefixed(b'0', key).is_none());
             }
         }
-    }
-}
-
-/// What opening the entity table will need, captured without reading it.
-pub(super) struct EntityPlan {
-    /// The compiled table file, extension included.
-    path: PathBuf,
-    /// The codec the metadata records for it.
-    codec: Codec,
-    /// Size and digest the manifest binds this generation to.
-    expected: FileIntegrity,
-    /// How many rows the metadata declares.
-    declared: u64,
-}
-
-impl EntityPlan {
-    /// Authenticates the file and parses it under its codec.
-    fn open(&self) -> Result<Table> {
-        let bytes = map_verified_file(&self.path, &self.expected)?;
-        let table = open_encoded(&self.path, self.codec, bytes)?;
-        let observed = table.len();
-        if u64::try_from(observed).ok() != Some(self.declared) {
-            return Err(Error::Invalid {
-                path: self.path.clone(),
-                message: format!(
-                    "contains {observed} entries, metadata declares {}",
-                    self.declared
-                ),
-            });
-        }
-        Ok(table)
-    }
-}
-
-/// What is left to open, and the lock that keeps two threads from both doing it.
-struct Pending {
-    plan: EntityPlan,
-    /// Orders the fallible initialisation, which `OnceLock` alone cannot
-    /// express. Held only while opening; every read goes through the cell.
-    gate: Mutex<()>,
-}
-
-/// The isolated entity table, authenticated when something first asks for it:
-/// hashing it is the most expensive part of an open and plain lemmatisation
-/// never reads it.
-///
-/// The cell and the plan are separate fields so the probe's accessor
-/// ([`Entities::for_probe`]) stays one load: a three-way enum match there cost
-/// `ru_taiga` 7.4 % of token throughput by breaking the probe's inlining.
-/// Opening happens in the outer `Lexicon` methods.
-#[derive(Default)]
-pub(super) struct Entities {
-    /// The table once opened. Failures are not memoised, so a damaged table
-    /// is reported again rather than decaying into silent identity answers.
-    table: OnceLock<Table>,
-    /// `None` when there is nothing left to open: no table at all, or an
-    /// embedded one whose bytes were already in the binary.
-    pending: Option<Box<Pending>>,
-    /// Whether the metadata declares any entity rows; a plain copy so
-    /// [`Tables::is_empty`] needs no atomic load.
-    declared: bool,
-}
-
-impl Entities {
-    /// A table whose bytes are already in hand.
-    pub(super) fn ready(table: Table) -> Self {
-        let cell = OnceLock::new();
-        let _ = cell.set(table);
-        Self {
-            table: cell,
-            pending: None,
-            declared: true,
-        }
-    }
-
-    /// A table named by the manifest and read on demand.
-    pub(super) fn deferred(
-        path: PathBuf,
-        codec: Codec,
-        expected: FileIntegrity,
-        declared: u64,
-    ) -> Self {
-        Self {
-            table: OnceLock::new(),
-            pending: Some(Box::new(Pending {
-                plan: EntityPlan {
-                    path,
-                    codec,
-                    expected,
-                    declared,
-                },
-                gate: Mutex::new(()),
-            })),
-            declared: true,
-        }
-    }
-
-    /// Whether the bundle holds entity rows at all, from the manifest.
-    #[inline]
-    pub(super) const fn present(&self) -> bool {
-        self.declared
-    }
-
-    /// Whether a query can proceed without doing the deferred work.
-    pub(super) fn is_ready(&self) -> bool {
-        self.pending.is_none() || self.table.get().is_some()
-    }
-
-    /// The table for a probe: one load, no error channel, never opens.
-    #[inline]
-    pub(super) fn for_probe(&self) -> Option<&Table> {
-        self.table.get()
-    }
-
-    /// Opens the table if it is not open yet, discarding any failure.
-    ///
-    /// Returns nothing on purpose: a `Result` slot in the caller's frame pushed
-    /// the probe over the inliner's budget (−8 % on `ru_taiga`).
-    #[cold]
-    #[inline(never)]
-    pub(super) fn prime(&self) {
-        drop(self.get());
-    }
-
-    /// The table, authenticating it on first use.
-    ///
-    /// # Errors
-    ///
-    /// Returns the integrity, codec or count error the table carries.
-    pub(super) fn get(&self) -> Result<Option<&Table>> {
-        if let Some(table) = self.table.get() {
-            return Ok(Some(table));
-        }
-        let Some(pending) = self.pending.as_deref() else {
-            return Ok(None);
-        };
-        self.open(pending).map(Some)
-    }
-
-    /// Runs once per lexicon, on the first entity or span question.
-    #[cold]
-    #[inline(never)]
-    fn open(&self, pending: &Pending) -> Result<&Table> {
-        // The guard carries no state, so poisoning is harmless.
-        let _guard = pending.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(table) = self.table.get() {
-            return Ok(table);
-        }
-        let table = pending.plan.open()?;
-        Ok(self.table.get_or_init(|| table))
     }
 }
 
@@ -803,7 +562,11 @@ pub(super) fn index_matches(index: &[u8], blob: &[u8]) -> bool {
     }
     let mut at = 1_usize;
     let mut last_boundary = 0_usize;
-    for position in memchr::memchr_iter(b'\n', blob) {
+    for (position, &byte) in blob.iter().enumerate() {
+        // Lines average about ten bytes, too short for a vectored search to pay.
+        if byte != b'\n' {
+            continue;
+        }
         last_boundary = position.saturating_add(1);
         if word(at).and_then(|value| usize::try_from(value).ok()) != Some(last_boundary) {
             return false;
@@ -831,6 +594,8 @@ pub struct Strings {
     /// Entry boundaries; entry `i` is `blob[offsets[i]..offsets[i + 1]]`
     /// minus its trailing newline.
     offsets: Offsets,
+    /// The last entry when no newline ends it, else past every entry.
+    unterminated: usize,
 }
 
 impl Strings {
@@ -863,7 +628,20 @@ impl Strings {
                 message: "offsets do not exactly delimit strings.txt lines".to_owned(),
             });
         };
-        Ok(Self { blob, offsets })
+        Ok(Self::new(blob, offsets))
+    }
+
+    fn new(blob: Bytes, offsets: Offsets) -> Self {
+        let unterminated = if blob.last().is_some_and(|&byte| byte != b'\n') {
+            offsets.words().saturating_sub(2)
+        } else {
+            usize::MAX
+        };
+        Self {
+            blob,
+            offsets,
+            unterminated,
+        }
     }
 
     /// Wraps a string table compiled into the binary.
@@ -873,7 +651,7 @@ impl Strings {
             path: PathBuf::from("<embedded>/strings.txt"),
         })?;
         let offsets = Offsets(Bytes::Owned(offset_bytes(&values)));
-        Ok(Self { blob, offsets })
+        Ok(Self::new(blob, offsets))
     }
 
     /// The entry at `id`, if the identifier and the table are well formed.
@@ -882,12 +660,15 @@ impl Strings {
     pub(crate) fn entry(&self, id: u64) -> Option<&str> {
         let index = usize::try_from(id).ok()?;
         let (start, end) = self.offsets.pair(index)?;
-        // SAFETY: loading proved the index ascending, starting at zero and
-        // ending at the blob's length — `index_matches` for a mapped one,
-        // `line_offsets` by construction for a scanned one — so any pair it
-        // yields is a range inside the blob.
-        let bytes = unsafe { self.blob.get_unchecked(start as usize..end as usize) };
-        let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        // The newline is dropped without a look at it: reading it would wait
+        // for the text, which the lookup itself never needs.
+        let end = (end as usize).wrapping_sub(usize::from(index != self.unterminated));
+        // SAFETY: loading proved that the index starts at zero, ends at the
+        // blob's length and delimits its lines — `index_matches` for a mapped
+        // one, `line_offsets` by construction for a scanned one — so every
+        // entry but the unterminated one has a newline to drop, and what is
+        // left is a range inside the blob.
+        let bytes = unsafe { self.blob.get_unchecked(start as usize..end) };
         // SAFETY: loading validated the whole blob as UTF-8 and every offset
         // as a character boundary — for the scanned index by construction,
         // for a mapped one in `index_matches` — and the stripped newline is
@@ -906,8 +687,8 @@ pub(super) struct Tables {
     pub(super) exact: Option<Table>,
     pub(super) lower: Option<Table>,
     pub(super) external: Option<Table>,
-    /// Opened on the first entity or span query, never at load.
-    pub(super) entities: Entities,
+    /// Named entities, under a one-byte namespace; see [`Table::get_prefixed`].
+    pub(super) entities: Option<Table>,
     /// Component-wise suffix rewrites for multiword spans no entity key
     /// covered; always the inline acceptor.
     pub(super) phrases: Option<Table>,
@@ -927,23 +708,12 @@ impl std::fmt::Debug for Tables {
             Table::Hybrid(_) => "hybrid",
         };
         let encoding = |table: &Option<Table>| table.as_ref().map_or("absent", name);
-        // Printing must not open the entity table.
-        let entities = self.entities.for_probe().map_or_else(
-            || {
-                if self.entities.present() {
-                    "deferred"
-                } else {
-                    "absent"
-                }
-            },
-            name,
-        );
         formatter
             .debug_struct("Tables")
             .field("exact", &encoding(&self.exact))
             .field("lower", &encoding(&self.lower))
             .field("external", &encoding(&self.external))
-            .field("entities", &entities)
+            .field("entities", &encoding(&self.entities))
             .field("phrases", &encoding(&self.phrases))
             .field("rules", &self.rules.is_some())
             .field("rule_values", &self.rule_values.is_some())
@@ -958,7 +728,7 @@ impl Tables {
         self.exact.is_none()
             && self.lower.is_none()
             && self.external.is_none()
-            && !self.entities.present()
+            && self.entities.is_none()
             && self.rules.is_none()
     }
 
@@ -979,5 +749,20 @@ impl Tables {
             .get(start..start.checked_add(VALUE_WIDTH)?)?;
         let packed = u64::from_le_bytes(bytes.try_into().ok()?);
         Some(Rule::unpack(packed))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod string_entry_tests {
+    use super::Strings;
+
+    #[test]
+    fn entries_are_the_lines_of_the_text() {
+        for text in ["", "a", "a\n", "a\nб", "\n", "\n\nв\n", "\n\nв"] {
+            let strings = Strings::from_static(text).unwrap();
+            let entries: Vec<&str> = (0..).map_while(|id| strings.entry(id)).collect();
+            assert_eq!(entries, text.lines().collect::<Vec<_>>(), "{text:?}");
+        }
     }
 }

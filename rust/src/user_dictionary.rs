@@ -147,7 +147,8 @@ pub struct UserBundleVerification {
 }
 
 impl UserEntry {
-    /// Construct and canonicalize an interactive row.
+    /// Construct and canonicalize an interactive row, without the spaces around
+    /// its fields.
     ///
     /// # Errors
     ///
@@ -160,8 +161,8 @@ impl UserEntry {
         match_mode: UserMatch,
     ) -> Result<Self> {
         validate_iso(iso639_3, Path::new("<user-entry>"))?;
-        let form = crate::normalization::nfc(form).into_owned();
-        let lemma = crate::normalization::nfc(lemma).into_owned();
+        let form = crate::normalization::nfc(form.trim()).into_owned();
+        let lemma = crate::normalization::nfc(lemma.trim()).into_owned();
         let form = match match_mode {
             UserMatch::Exact => form,
             UserMatch::Lower => Casing::for_language(iso639_3).lowercase(&form).into_owned(),
@@ -217,8 +218,9 @@ impl UserDictionary {
 
     /// Open one optional ISO layer from a user-bundle root.
     ///
-    /// A valid root with no directory for `iso639_3` returns `None`. Every
-    /// other missing or corrupt explicitly requested component is an error.
+    /// A valid root where no edit of `iso639_3` was ever published returns
+    /// `None`. Every other missing or corrupt explicitly requested component
+    /// is an error.
     ///
     /// # Errors
     ///
@@ -236,6 +238,9 @@ impl UserDictionary {
                         path,
                         message: "user language path must be a real directory".to_owned(),
                     });
+                }
+                if never_published(&path) {
+                    return Ok(None);
                 }
                 Self::open_language(&path).map(Some)
             }
@@ -471,48 +476,87 @@ pub fn verify_user_bundle(root: impl AsRef<Path>) -> Result<UserBundleVerificati
             path: item.path(),
             message: "user bundle entry name is not valid UTF-8".to_owned(),
         })?;
-        if name == ROOT_MANIFEST {
+        // A killed first writer leaves `.tmp*` here and Finder `.DS_Store`.
+        if name == ROOT_MANIFEST || name.starts_with('.') {
             continue;
         }
-        validate_iso(&name, root)?;
-        real_directory(&item.path(), "user language root")?;
-        let active = UserDictionary::open_language(&item.path())?;
+        validate_iso(&name, &item.path())?;
+        let Some(active) = UserDictionary::open_from_bundle(root, &name)? else {
+            continue;
+        };
         summary.languages = summary.languages.saturating_add(1);
         summary.active_entries = summary.active_entries.saturating_add(active.len());
         let generations = item.path().join(GENERATIONS);
-        for generation in std::fs::read_dir(&generations).map_err(|source| Error::Io {
-            path: generations.clone(),
-            source,
-        })? {
-            let generation = generation.map_err(|source| Error::Io {
-                path: generations.clone(),
-                source,
-            })?;
-            let generation_name =
-                generation
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| Error::Invalid {
-                        path: generation.path(),
-                        message: "generation name is not valid UTF-8".to_owned(),
-                    })?;
-            if generation_name.starts_with(".building-") {
-                real_directory(&generation.path(), "staged user generation path")?;
-                continue;
-            }
-            if !valid_generation_id(&generation_name) {
-                return Err(Error::Invalid {
-                    path: generation.path(),
-                    message: format!(
-                        "invalid historical generation identifier {generation_name:?}"
-                    ),
-                });
-            }
-            let _ = UserDictionary::open_directory(&generation.path(), &name, &generation_name)?;
+        for generation in finished_generations(&item.path())? {
+            UserDictionary::open_directory(&generations.join(&generation), &name, &generation)?;
             summary.generations = summary.generations.saturating_add(1);
         }
     }
     Ok(summary)
+}
+
+/// Whether a language directory is only what a first edit leaves when it
+/// changes nothing, fails or is killed. A pointer that is missing beside a
+/// finished generation was lost instead.
+pub fn never_published(language_root: &Path) -> bool {
+    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    std::fs::symlink_metadata(language_root.join(CURRENT)).is_err_and(|error| missing(&error))
+        && match finished_generations(language_root) {
+            Ok(names) => names.is_empty(),
+            Err(Error::Io { source, .. }) => missing(&source),
+            Err(_) => false,
+        }
+}
+
+/// Names the finished generations of one language, except those that `current`
+/// never named. A staged one may be gone before it is checked, because its
+/// writer renames or removes it. Any other hidden name is not ours: Finder adds
+/// `.DS_Store`.
+fn finished_generations(language_root: &Path) -> Result<Vec<String>> {
+    let generations = &language_root.join(GENERATIONS);
+    let failed = |source| Error::Io {
+        path: generations.to_owned(),
+        source,
+    };
+    let mut names = Vec::new();
+    for item in std::fs::read_dir(generations).map_err(failed)? {
+        let item = item.map_err(failed)?;
+        let name = item.file_name().into_string().map_err(|_| Error::Invalid {
+            path: item.path(),
+            message: "generation name is not valid UTF-8".to_owned(),
+        })?;
+        if name.starts_with(".building-") {
+            match real_directory(&item.path(), "staged user generation path") {
+                Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {}
+                checked => checked?,
+            }
+        } else if valid_generation_id(&name) {
+            names.push(name);
+        } else if !name.starts_with('.') {
+            return Err(Error::Invalid {
+                path: item.path(),
+                message: format!("invalid historical generation identifier {name:?}"),
+            });
+        }
+    }
+    // An edit writes its pointer before the generation gets its final name, and
+    // renames it over `current` afterwards. A pointer that still has its
+    // temporary name belongs to an edit under way or to a killed writer.
+    let read = |path: &Path| read_bounded_regular(path, 129, "generation pointer").ok();
+    let active = read(&language_root.join(CURRENT));
+    for item in std::fs::read_dir(language_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if item.file_name().as_encoded_bytes().starts_with(b".tmp")
+            && let Some(pending) = read(&item.path())
+            && active.as_ref() != Some(&pending)
+        {
+            names.retain(|name| name != pending.trim_end());
+        }
+    }
+    Ok(names)
 }
 
 fn resolve_found<'a>(strings: &'a Strings, found: Found<'a>) -> Option<Cow<'a, str>> {
@@ -729,6 +773,10 @@ fn verify_generation_inventory(directory: &Path, meta: &UserDictionaryMeta) -> R
             path: path.clone(),
             message: "generation file name is not valid UTF-8".to_owned(),
         })?;
+        // Not ours and never read: macOS adds `._*` in archives and on exFAT disks.
+        if name.starts_with('.') {
+            continue;
+        }
         let metadata = std::fs::symlink_metadata(&path).map_err(|source| Error::Io {
             path: path.clone(),
             source,
@@ -865,7 +913,7 @@ fn validate_fields(
         return source_error(
             path,
             line,
-            "form and lemma have incompatible Unicode Script profiles",
+            &format!("{form:?} and {lemma:?} must contain letters of the same scripts"),
         );
     }
     Ok(())
@@ -998,7 +1046,8 @@ fn root_manifest_bytes() -> Result<Vec<u8>> {
 #[cfg(all(test, feature = "user-dictionary-write"))]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::sync::{Arc, Barrier};
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 
@@ -1200,6 +1249,46 @@ mod tests {
         assert!(empty.lower("дашборды").is_none());
     }
 
+    /// The files as releases 1.0.0 and 1.0.1 write them: a user dictionary
+    /// outlives the version that made it.
+    #[test]
+    fn a_user_dictionary_keeps_the_bytes_of_released_versions() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let editor = editor(&root);
+        for (form, lemma, mode) in [
+            ("ACME", "Acme", UserMatch::Exact),
+            ("Дашборды", "дашборд", UserMatch::Lower),
+        ] {
+            editor
+                .set(form, lemma, mode, false, "analyst", "terminology")
+                .unwrap();
+        }
+        let dictionary = UserDictionary::open_from_bundle(&root, "rus")
+            .unwrap()
+            .unwrap();
+        // The receipt says when an edit was made.
+        let files = dictionary.meta().files.iter();
+        let files: Vec<_> = files
+            .filter(|(name, _)| *name != RECEIPT_FILE)
+            .map(|(name, file)| format!("{name} {:.16}", file.sha256))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                "entries.tsv 4b8c8b04976d59c7",
+                "strings.idx 060eae427840ffca",
+                "strings.txt 4a4723e1f0af9bce",
+                "user.map 739ba5704df8480b",
+            ]
+        );
+        assert_eq!(dictionary.meta().casing, "icu-locale-v1");
+        assert_eq!(
+            std::fs::read_to_string(root.join("user-bundle.json")).unwrap(),
+            "{\n  \"schema\": \"udlex-user-dictionary/v1\"\n}\n"
+        );
+    }
+
     #[test]
     fn exact_identity_is_a_real_hit_and_lower_casing_is_locale_aware() {
         let temp = tempfile::tempdir().unwrap();
@@ -1283,6 +1372,36 @@ mod tests {
     }
 
     #[test]
+    fn bulk_import_reads_a_file_saved_by_a_windows_editor() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let source = temp.path().join("windows.tsv");
+        std::fs::write(&source, "\u{feff}форма\tлемма\texact\r\n").unwrap();
+        editor(&root)
+            .import(&source, false, "analyst", "saved on Windows")
+            .unwrap();
+        let current = UserDictionary::open_from_bundle(&root, "rus")
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.exact("форма").as_deref(), Some("лемма"));
+    }
+
+    #[test]
+    fn an_import_judges_a_row_by_the_key_it_stores() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let editor = editor(&root);
+        let source = temp.path().join("import.tsv");
+        // Circled letters have a case but no script: only an equal pair passes.
+        std::fs::write(&source, "форма\tлемма\texact\nⒶ\tⒶ\tlower\n").unwrap();
+        let refused = editor.import(&source, false, "a", "changes").unwrap_err();
+        assert!(matches!(refused, Error::Source { path, line: 2, .. } if path == source));
+        std::fs::write(&source, "Ⓐ\tⓐ\tlower\n").unwrap();
+        let imported = editor.import(&source, false, "a", "stays as it is");
+        assert_eq!(imported.unwrap().entries, 1);
+    }
+
+    #[test]
     fn rollback_copies_history_into_a_new_generation() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("user");
@@ -1323,22 +1442,19 @@ mod tests {
         editor(&root)
             .set("seed", "seed", UserMatch::Exact, false, "a", "seed")
             .unwrap();
-        let barrier = Arc::new(Barrier::new(3));
-        let mut handles = Vec::new();
-        for (form, lemma) in [("форма", "лемма"), ("слова", "слово")] {
-            let editor = editor(&root);
-            let barrier = Arc::clone(&barrier);
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                editor
-                    .set(form, lemma, UserMatch::Exact, false, "a", "concurrent")
-                    .unwrap();
-            }));
-        }
-        barrier.wait();
-        for handle in handles {
-            handle.join().unwrap();
-        }
+        let barrier = Barrier::new(2);
+        // The scope joins both writers before a panic can remove the directory.
+        std::thread::scope(|scope| {
+            for (form, lemma) in [("форма", "лемма"), ("слова", "слово")] {
+                let (root, barrier) = (&root, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    editor(root)
+                        .set(form, lemma, UserMatch::Exact, false, "a", "concurrent")
+                        .unwrap();
+                });
+            }
+        });
         let dictionary = UserDictionary::open_from_bundle(&root, "rus")
             .unwrap()
             .unwrap();
@@ -1348,7 +1464,25 @@ mod tests {
     }
 
     #[test]
-    fn every_prepublication_fault_keeps_current_and_answers_unchanged() {
+    fn first_writers_may_create_the_bundle_at_the_same_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let barrier = Barrier::new(4);
+        std::thread::scope(|scope| {
+            for iso in ["eng", "fra", "rus", "tur"] {
+                let (root, barrier) = (&root, &barrier);
+                scope.spawn(move || {
+                    let editor = UserDictionaryEditor::new(root, iso).unwrap();
+                    barrier.wait();
+                    editor.init("a", "first").unwrap();
+                });
+            }
+        });
+        assert_eq!(verify_user_bundle(&root).unwrap().languages, 4);
+    }
+
+    #[test]
+    fn every_prepublication_fault_keeps_current_answers_and_history_unchanged() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("user");
         let editor = editor(&root);
@@ -1390,8 +1524,87 @@ mod tests {
             assert_eq!(current.generation(), seed_generation, "fault {point}");
             assert_eq!(current.exact("seed").as_deref(), Some("stable"));
             assert!(current.exact(&format!("candidate-{point}")).is_none());
+            assert_eq!(editor.history().unwrap().len(), 1, "fault {point}");
         }
         verify_user_bundle(&root).unwrap();
+        let generations = std::fs::read_dir(root.join("rus").join(GENERATIONS)).unwrap();
+        assert_eq!(generations.count(), 1, "a failed update leaves no files");
+    }
+
+    #[test]
+    fn an_error_after_the_switch_keeps_the_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let editor = editor(&root);
+        for form in ["first", "later"] {
+            super::writer::set_test_fail_point(Some("after_current_rename"));
+            let update = editor.set(form, form, UserMatch::Exact, false, "a", form);
+            super::writer::set_test_fail_point(None);
+            let current = UserDictionary::open_from_bundle(&root, "rus")
+                .unwrap()
+                .unwrap();
+            assert_eq!(current.exact(form).as_deref(), Some(form));
+            assert_eq!(update.unwrap().generation.unwrap(), current.generation());
+        }
+        assert_eq!(editor.history().unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_last_flush_does_not_report_an_active_update_as_failed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let editor = editor(&root);
+        editor.init("a", "seed").unwrap();
+        // A directory that cannot be read cannot be flushed either.
+        let mode = |mode| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(root.join("rus"), permissions).unwrap();
+        };
+        mode(0o300);
+        let update = editor.set("форма", "лемма", UserMatch::Exact, false, "a", "set");
+        mode(0o700);
+        let current = UserDictionary::open_from_bundle(&root, "rus")
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.exact("форма").as_deref(), Some("лемма"));
+        assert_eq!(update.unwrap().generation.unwrap(), current.generation());
+    }
+
+    #[test]
+    fn verification_skips_hidden_files_and_names_a_stray_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        editor(&root).init("a", "seed").unwrap();
+        for hidden in [".tmpAb12Cd", ".DS_Store"] {
+            std::fs::write(root.join(hidden), "").unwrap();
+        }
+        assert_eq!(verify_user_bundle(&root).unwrap().languages, 1);
+        std::fs::write(root.join("notes.txt"), "").unwrap();
+        let message = verify_user_bundle(&root).unwrap_err().to_string();
+        assert!(message.contains("notes.txt"), "{message}");
+    }
+
+    #[test]
+    fn hidden_files_that_macos_adds_are_ignored() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let editor = editor(&root);
+        let generation = editor.init("a", "seed").unwrap().generation.unwrap();
+        let generations = root.join("rus").join(GENERATIONS);
+        for added in [
+            root.join("._rus"),
+            generations.join(".DS_Store"),
+            generations.join(format!("._{generation}")),
+            generations.join(&generation).join("._entries.tsv"),
+        ] {
+            std::fs::write(added, "attributes").unwrap();
+        }
+        let opened = UserDictionary::open_from_bundle(&root, "rus").unwrap();
+        assert!(opened.is_some());
+        assert_eq!(editor.history().unwrap().len(), 1);
+        assert_eq!(verify_user_bundle(&root).unwrap().generations, 1);
     }
 
     #[test]
@@ -1469,6 +1682,120 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_generation_may_be_renamed_while_it_is_listed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let editor = editor(&root);
+        editor.init("a", "seed").unwrap();
+        let generations = root.join("rus").join(GENERATIONS);
+        let [one, other] = [".building-one", ".building-other"].map(|name| generations.join(name));
+        std::fs::create_dir(&one).unwrap();
+        let done = AtomicBool::new(false);
+        let failed = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = std::fs::rename(&one, &other);
+                    let _ = std::fs::rename(&other, &one);
+                }
+            });
+            let failed = (0..1000).find_map(|_| {
+                verify_user_bundle(&root)
+                    .and_then(|_| editor.history())
+                    .err()
+            });
+            done.store(true, Ordering::Relaxed);
+            failed
+        });
+        assert!(failed.is_none(), "{failed:?}");
+    }
+
+    #[test]
+    fn an_operation_that_changes_nothing_does_not_create_the_language() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let empty = temp.path().join("empty.tsv");
+        std::fs::write(&empty, "").unwrap();
+        let editor = editor(&root);
+        let removed = editor.remove("форма", UserMatch::Exact, "a", "not there");
+        assert!(!removed.unwrap().changed);
+        let imported = editor.import(&empty, false, "a", "no rows");
+        assert!(!imported.unwrap().changed);
+        assert!(editor.rollback("unknown", "a", "mistyped").is_err());
+        assert!(!root.join("rus").exists());
+    }
+
+    #[test]
+    fn a_language_that_never_published_has_no_overrides() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let editor = editor(&root);
+        for point in ["before_staging", "after_generation_rename"] {
+            super::writer::set_test_fail_point(Some(point));
+            assert!(editor.init("a", "fails").is_err());
+        }
+        let killed = root.join("rus").join(GENERATIONS).join(".building-killed");
+        for leftover in [None, Some(killed)] {
+            if let Some(directory) = leftover {
+                std::fs::create_dir_all(directory).unwrap();
+            }
+            let opened = UserDictionary::open_from_bundle(&root, "rus").unwrap();
+            assert!(opened.is_none());
+            assert_eq!(editor.history().unwrap().len(), 0);
+            assert_eq!(verify_user_bundle(&root).unwrap().languages, 0);
+        }
+
+        editor.init("a", "first generation").unwrap();
+        std::fs::remove_file(root.join("rus").join(CURRENT)).unwrap();
+        assert!(UserDictionary::open_from_bundle(&root, "rus").is_err());
+        assert!(editor.history().is_err());
+        assert!(verify_user_bundle(&root).is_err());
+    }
+
+    #[test]
+    fn a_generation_whose_pointer_is_still_pending_was_never_active() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let editor = editor(&root);
+        // What readers see between the last two renames of an edit, and for
+        // good when its writer is killed there.
+        let interrupt = |reason, pending: &str| {
+            let current = root.join("rus").join(CURRENT);
+            let before = std::fs::read(&current).ok();
+            editor
+                .set(reason, reason, UserMatch::Exact, false, "a", reason)
+                .unwrap();
+            std::fs::rename(&current, root.join("rus").join(pending)).unwrap();
+            before.inspect(|bytes| std::fs::write(&current, bytes).unwrap());
+        };
+        interrupt("first", ".tmpAb12Cd");
+        let opened = UserDictionary::open_from_bundle(&root, "rus").unwrap();
+        assert!(opened.is_none());
+        assert_eq!(editor.history().unwrap().len(), 0);
+        assert_eq!(verify_user_bundle(&root).unwrap().languages, 0);
+
+        editor.init("a", "second").unwrap();
+        interrupt("third", ".tmpEf34Gh");
+        let history = editor.history().unwrap();
+        let reasons: Vec<_> = history.iter().map(|item| item.reason.as_str()).collect();
+        assert_eq!(reasons, ["second"]);
+        assert_eq!(verify_user_bundle(&root).unwrap().generations, 1);
+    }
+
+    #[test]
+    fn an_edit_does_not_start_over_when_the_pointer_was_lost() {
+        let temp = tempfile::tempdir().unwrap();
+        let editor = editor(temp.path());
+        let set = |form| editor.set(form, form, UserMatch::Exact, false, "a", "test");
+        set("первое").unwrap();
+        let current = temp.path().join("rus").join(CURRENT);
+        let pointer = std::fs::read(&current).unwrap();
+        std::fs::remove_file(&current).unwrap();
+        assert!(set("второе").is_err());
+        std::fs::write(&current, pointer).unwrap();
+        assert_eq!(set("второе").unwrap().entries, 2);
+    }
+
+    #[test]
     fn valid_root_without_language_is_an_explicit_base_only_result() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("user");
@@ -1509,11 +1836,54 @@ mod tests {
                 "identity guard",
             )
             .unwrap();
+        editor
+            .set(
+                "Two Words",
+                "two words, Inc",
+                UserMatch::Exact,
+                false,
+                "analyst",
+                "a name of several words",
+            )
+            .unwrap();
         let user = UserDictionary::open_from_bundle(&user_root, "eng")
             .unwrap()
             .unwrap();
         let layered = crate::LayeredLexicon::new(base, user).unwrap();
         (temp, layered)
+    }
+
+    #[cfg(feature = "train")]
+    #[test]
+    fn a_base_refuses_the_overrides_of_another_language() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = publish_base(&temp.path().join("xx_layered"));
+        let root = temp.path().join("user");
+        editor(&root).init("a", "seed").unwrap();
+        let user = UserDictionary::open_from_bundle(&root, "rus")
+            .unwrap()
+            .unwrap();
+        assert!(crate::LayeredLexicon::new(base, user).is_err());
+    }
+
+    #[cfg(feature = "train")]
+    #[test]
+    fn an_override_answers_its_span_before_the_entity_table_and_as_written() {
+        let (_temp, layered) = layered_fixture();
+        for (span, lemma, source) in [
+            ("DASHBOARDS", "manual-lower", crate::Source::UserLower),
+            ("Two Words", "two words, Inc", crate::Source::User),
+            (
+                "DASHBOARDS cats",
+                "manual-lower cat",
+                crate::Source::Composed,
+            ),
+        ] {
+            let answer = layered
+                .lemma_span_text_with_info(span, false, crate::Options::default())
+                .unwrap();
+            assert_eq!((answer.lemma.as_ref(), answer.source), (lemma, source));
+        }
     }
 
     #[cfg(feature = "train")]
@@ -1524,7 +1894,7 @@ mod tests {
         let lower = layered.lemma_with_info("DASHBOARDS", false, crate::Options::default());
         assert_eq!(lower.lemma, "manual-lower");
         assert_eq!(lower.source, crate::Source::UserLower);
-        assert!(layered.knows("DASHBOARDS"));
+        assert!(layered.knows("DASHBOARDS") && !layered.knows("unheard"));
 
         let guard = layered.lemma_with_info("guard", false, crate::Options::default());
         assert_eq!(guard.lemma, "guard");
@@ -1580,6 +1950,10 @@ mod tests {
         );
         assert_eq!(protected.source, crate::Source::Protected);
 
+        assert_eq!(
+            layered.lemmatize(&["DASHBOARDS", "guard", "cats"]),
+            ["manual-lower", "guard", "cat"]
+        );
         let batch = layered.lemmatize_with_info(&["DASHBOARDS", "guard", "cats"]);
         assert_eq!(
             batch.iter().map(|answer| answer.source).collect::<Vec<_>>(),

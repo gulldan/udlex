@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -37,15 +38,24 @@ jobs:
       - name: Lint and test
         run: |
           ruff check .
+          ruff format --check .
           ty check src/udlex tests --python "$(command -v python)"
           python -m pytest -q
+          python dictionaries/pages.py --check
+          python -I benchmarks/scripts/make_tables.py
+          git diff --exit-code benchmarks/generated
       - name: Test the native Rust workspace
         run: |
+          cargo fmt --manifest-path rust/Cargo.toml --all --check
+          cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets \
+            --features udlex-rs/train,udlex-rs/user-dictionary-write -- -D warnings
           cargo test --locked --manifest-path rust/Cargo.toml --workspace \
             --features udlex-rs/train,udlex-rs/user-dictionary-write
+          python .github/release.py notices | grep '^ *addr2line '
           cargo build --locked --manifest-path rust/Cargo.toml -p udlex-capi
           lib="$PWD/rust/target/debug"
           if readelf -d "$lib/libudlex_capi.so" | grep -qi libpython; then exit 1; fi
+          readelf -d "$lib/libudlex_capi.so" | grep -F 'soname: [libudlex_capi.so]'
           probe=$(mktemp -d)
           python -I - "$probe" <<'PY'
           import os

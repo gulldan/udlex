@@ -1,7 +1,8 @@
 use std::borrow::Cow;
-use std::cell::Cell;
 
-use crate::probe::{self, Options};
+use crate::guesser::Guesser;
+use crate::neighbours::Neighbours;
+use crate::probe::{self, Answer, Options};
 use crate::rule::{CaseAction, Rule};
 
 use super::{MAX_SUFFIX_LENGTH, Tables, Thresholds, Variant};
@@ -13,7 +14,9 @@ pub struct View<'a> {
     tables: &'a Tables,
     thresholds: Thresholds,
     variant: Variant,
-    rule_observer: Option<&'a Cell<Option<(u8, f64)>>>,
+    surface_case: bool,
+    guesser: Option<&'a Guesser>,
+    neighbours: Option<&'a Neighbours>,
 }
 
 impl<'a> View<'a> {
@@ -24,24 +27,28 @@ impl<'a> View<'a> {
             tables,
             thresholds,
             variant,
-            rule_observer: None,
+            surface_case: false,
+            guesser: None,
+            neighbours: None,
         }
     }
 
-    /// Builds the same view while exposing the longest suffix rule the probe
-    /// reached, so tuning scores every threshold from one probe.
-    pub(super) const fn with_rule_observer(
-        tables: &'a Tables,
-        thresholds: Thresholds,
-        variant: Variant,
-        observer: &'a Cell<Option<(u8, f64)>>,
-    ) -> Self {
-        Self {
-            tables,
-            thresholds,
-            variant,
-            rule_observer: Some(observer),
-        }
+    /// Answers as a reader does that has this guesser.
+    pub(crate) const fn with_guesser(mut self, guesser: Option<&'a Guesser>) -> Self {
+        self.guesser = guesser;
+        self
+    }
+
+    /// Lets the neighbours choose where [`super::score`] knows them.
+    pub(crate) const fn with_neighbours(mut self, neighbours: Option<&'a Neighbours>) -> Self {
+        self.neighbours = neighbours;
+        self
+    }
+
+    /// Answers as a reader does under `token_case = surface`.
+    pub(crate) const fn with_surface_case(mut self, surface: bool) -> Self {
+        self.surface_case = surface;
+        self
     }
 
     /// The lemma of one token.
@@ -50,7 +57,30 @@ impl<'a> View<'a> {
     where
         'a: 't,
     {
-        probe::lemma(self, token, sentence_initial, Options::default())
+        self.answer(token, sentence_initial).lemma
+    }
+
+    fn answer<'t>(&'t self, token: &'t str, sentence_initial: bool) -> Answer<'t> {
+        let mut answer = probe::lemma_with_info(self, token, sentence_initial, Options::default());
+        if self.surface_case {
+            probe::recase_surface(&mut answer, token, sentence_initial, self.tables.casing);
+        }
+        answer
+    }
+
+    /// The lemma of one token of a sentence.
+    pub(super) fn lemma_beside<'t>(
+        &'t self,
+        token: &'t str,
+        sentence_initial: bool,
+        beside: impl FnOnce() -> (&'t str, &'t str),
+    ) -> Cow<'t, str> {
+        let answer = self.answer(token, sentence_initial);
+        let Some(lemma) = probe::chosen_beside(self, token, beside) else {
+            return answer.lemma;
+        };
+        let casing = self.surface_case.then_some(self.tables.casing);
+        probe::replaced(answer, lemma, token, sentence_initial, casing).lemma
     }
 }
 
@@ -108,9 +138,6 @@ impl probe::Tables for View<'_> {
         key.push(bucket as char);
         key.push_str(suffix);
         let trained = self.tables.rules.get(&key)?;
-        if let Some(observer) = self.rule_observer {
-            observer.set(Some((bucket, trained.confidence)));
-        }
         let case = if trained.confidence < self.thresholds.for_bucket(bucket) {
             CaseAction::Stop
         } else {
@@ -122,6 +149,14 @@ impl probe::Tables for View<'_> {
             case,
         };
         Some((rule, Cow::Borrowed(&trained.add)))
+    }
+
+    fn guesser(&self) -> Option<&Guesser> {
+        self.guesser
+    }
+
+    fn neighbours(&self) -> Option<&Neighbours> {
+        self.neighbours
     }
 
     fn is_empty(&self) -> bool {

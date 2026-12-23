@@ -24,6 +24,7 @@ classifiers = [
   "Intended Audience :: Developers",
   "Intended Audience :: Science/Research",
   "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
@@ -43,7 +44,7 @@ Documentation = "https://github.com/gulldan/udlex/tree/main/docs"
 Repository = "https://github.com/gulldan/udlex"
 Issues = "https://github.com/gulldan/udlex/issues"
 Changelog = "https://github.com/gulldan/udlex/blob/main/CHANGELOG.md"
-Dictionaries = "https://github.com/gulldan/udlex/releases/tag/v1.0.0"
+Dictionaries = "https://github.com/gulldan/udlex/releases/tag/v1.1.0"
 
 [project.scripts]
 udlex = "udlex.cli:main"

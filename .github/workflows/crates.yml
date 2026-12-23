@@ -44,6 +44,14 @@ jobs:
           # Checks that the tag is on main and names the crate version.
           commit=$(python .github/release.py tag "$RELEASE_TAG")
           git checkout --detach "$commit"
+      - name: Require a published release
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          # The release workflow drafts a release after the tests pass; a tag alone proves nothing.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.immutable and (.draft | not)')" = true
       - name: Exchange the workflow identity for a short-lived crates.io token
         if: ${{ !inputs.dry-run }}
         id: auth

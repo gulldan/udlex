@@ -1,9 +1,9 @@
 //! Memory-bounded lookup-table compilation.
 
-use std::fs::File;
-use std::io::{Seek as _, SeekFrom, Write as _};
+use std::io::{BufWriter, Write as _};
 use std::path::Path;
 
+use tempfile::NamedTempFile;
 use yada::builder::DoubleArrayBuilder;
 
 use super::super::table::build_hybrid;
@@ -22,8 +22,7 @@ const MAX_DA_VALUE: u64 = (1_u64 << 31) - 1;
 const DA_UNIT_BYTES: usize = size_of::<u32>();
 const DA_BLOCK_UNITS: usize = 256;
 
-/// One compiled table held outside the generation directory until its content
-/// identity has been assigned.
+/// One compiled table, still under a temporary name.
 pub(super) struct PreparedTable {
     entries: usize,
     selected: Option<(Codec, Artifact)>,
@@ -40,7 +39,7 @@ impl PreparedTable {
         let selected = self
             .selected
             .map(|(codec, artifact)| {
-                artifact.write_to(&codec.file(directory, name))?;
+                artifact.rename_to(&codec.file(directory, name))?;
                 Ok::<_, Error>(codec)
             })
             .transpose()?;
@@ -53,11 +52,11 @@ impl PreparedTable {
     }
 }
 
-/// Builds a table: `exact`/`lower` as `hybrid`, the cold tables by weighing a
-/// double array against the smaller automaton.
+/// Builds a table: `exact`, `lower` and `external` as `hybrid`, `entities` by
+/// weighing a double array against the smaller automaton.
 ///
-/// Canonical input streams into anonymous temporary files; a double array is
-/// skipped when a lower bound on its size already proves it unaffordable.
+/// Canonical input streams into temporary files; a double array is skipped
+/// when a lower bound on its size already proves it unaffordable.
 pub(super) fn prepare_table(
     directory: &Path,
     table: LookupTableKind,
@@ -242,9 +241,10 @@ fn build_automata(
     builder.finish(directory, name)
 }
 
+/// The automata are written a few bytes at a time, hence the buffers.
 struct AutomataBuilder {
-    map: fst::MapBuilder<File>,
-    inline: fst::raw::Builder<File>,
+    map: fst::MapBuilder<BufWriter<NamedTempFile>>,
+    inline: fst::raw::Builder<BufWriter<NamedTempFile>>,
     inline_key: Vec<u8>,
 }
 
@@ -252,8 +252,8 @@ impl AutomataBuilder {
     fn new(directory: &Path, name: &str) -> Result<Self> {
         let map_path = Codec::Map.file(directory, name);
         let inline_path = Codec::Inline.file(directory, name);
-        let map_file = anonymous_file(&map_path)?;
-        let inline_file = anonymous_file(&inline_path)?;
+        let map_file = BufWriter::new(candidate_file(&map_path)?);
+        let inline_file = BufWriter::new(candidate_file(&inline_path)?);
         Ok(Self {
             map: fst::MapBuilder::new(map_file).map_err(|source| fst_error(&map_path, source))?,
             inline: fst::raw::Builder::new(inline_file)
@@ -292,13 +292,13 @@ impl AutomataBuilder {
     fn finish(self, directory: &Path, name: &str) -> Result<(Codec, Artifact)> {
         let map_path = Codec::Map.file(directory, name);
         let inline_path = Codec::Inline.file(directory, name);
-        let map = Artifact::from_file(
+        let map = Artifact::from_buffered(
             &map_path,
             self.map
                 .into_inner()
                 .map_err(|source| fst_error(&map_path, source))?,
         )?;
-        let inline = Artifact::from_file(
+        let inline = Artifact::from_buffered(
             &inline_path,
             self.inline
                 .into_inner()
@@ -313,13 +313,18 @@ impl AutomataBuilder {
 }
 
 struct Artifact {
-    file: File,
+    file: NamedTempFile,
     len: usize,
 }
 
 impl Artifact {
-    fn from_file(path: &Path, file: File) -> Result<Self> {
+    fn from_buffered(path: &Path, buffered: BufWriter<NamedTempFile>) -> Result<Self> {
+        let file = buffered.into_inner().map_err(|error| Error::Io {
+            path: path.to_owned(),
+            source: error.into_error(),
+        })?;
         let len = file
+            .as_file()
             .metadata()
             .map_err(|source| Error::Io {
                 path: path.to_owned(),
@@ -334,7 +339,7 @@ impl Artifact {
     }
 
     fn from_bytes(path: &Path, bytes: &[u8]) -> Result<Self> {
-        let mut file = anonymous_file(path)?;
+        let mut file = candidate_file(path)?;
         file.write_all(bytes).map_err(|source| Error::Io {
             path: path.to_owned(),
             source,
@@ -345,38 +350,18 @@ impl Artifact {
         })
     }
 
-    fn write_to(mut self, path: &Path) -> Result<()> {
-        self.file
-            .seek(SeekFrom::Start(0))
-            .map_err(|source| Error::Io {
-                path: path.to_owned(),
-                source,
-            })?;
-        let mut output = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(path)
-            .map_err(|source| Error::Io {
-                path: path.to_owned(),
-                source,
-            })?;
-        let copied = std::io::copy(&mut self.file, &mut output).map_err(|source| Error::Io {
+    fn rename_to(self, path: &Path) -> Result<()> {
+        self.file.persist(path).map_err(|error| Error::Io {
             path: path.to_owned(),
-            source,
+            source: error.error,
         })?;
-        if usize::try_from(copied).ok() != Some(self.len) {
-            return Err(Error::Invalid {
-                path: path.to_owned(),
-                message: format!("copied {copied} bytes from a {}-byte candidate", self.len),
-            });
-        }
         Ok(())
     }
 }
 
-fn anonymous_file(path: &Path) -> Result<File> {
-    tempfile::tempfile().map_err(|source| Error::Io {
+/// Creates a candidate for `path` beside it: `/tmp` may be small or in memory.
+fn candidate_file(path: &Path) -> Result<NamedTempFile> {
+    crate::secure_fs::temporary_in(path.parent().unwrap_or(path)).map_err(|source| Error::Io {
         path: path.to_owned(),
         source,
     })

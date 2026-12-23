@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
@@ -15,6 +17,25 @@ fn update_tuple(
     update: crate::UserDictionaryUpdate,
 ) -> (bool, Option<String>, u64) {
     (update.changed, update.generation, update.entries)
+}
+
+/// The code under which `root` keeps the overrides of a language. `load` takes
+/// `ara` for `arb` and `fas` for `pes`, so each pair shares one set of them.
+#[pyfunction]
+#[expect(clippy::needless_pass_by_value, reason = "PyO3 has no borrowed path")]
+pub(super) fn _user_dictionary_code(root: PathBuf, iso639_3: &str) -> &str {
+    let (exact, broad) = match iso639_3 {
+        "ara" | "arb" => ("arb", "ara"),
+        "fas" | "pes" => ("pes", "fas"),
+        code => return code,
+    };
+    // Releases up to 1.0.1 stored them under the code as typed.
+    let unused = |code| crate::user_dictionary::never_published(&root.join(code));
+    if unused(exact) && !unused(broad) {
+        broad
+    } else {
+        exact
+    }
 }
 
 #[pyfunction]

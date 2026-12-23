@@ -15,7 +15,6 @@ from udlex.user_dictionary import UserDictionary, UserDictionaryUpdate
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Mapping
 
 
 def _required_root(args: argparse.Namespace) -> Path:
@@ -33,32 +32,19 @@ def _print_json(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, sort_keys=True))
 
 
-def _receipt_for_update(
-    dictionary: UserDictionary, update: UserDictionaryUpdate
-) -> Mapping[str, object] | None:
-    if not update.changed or update.generation is None:
-        return None
-    return next(
-        (
-            receipt
-            for receipt in reversed(dictionary.history())
-            if receipt.get("generation") == update.generation
-        ),
-        None,
-    )
-
-
 def _emit_update(
     dictionary: UserDictionary,
     update: UserDictionaryUpdate,
     *,
     as_json: bool,
 ) -> None:
-    receipt = _receipt_for_update(dictionary, update)
     payload: dict[str, object] = asdict(update)
     payload["iso639_3"] = dictionary.iso639_3
-    if receipt is not None:
-        payload["changes"] = receipt.get("changes", [])
+    if update.changed and update.generation is not None:
+        # history() would authenticate every generation to find this receipt.
+        generations = dictionary.bundle / dictionary.iso639_3 / ".generations"
+        receipt = generations / update.generation / "receipt.json"
+        payload["changes"] = json.loads(receipt.read_bytes())["changes"]
     if as_json:
         _print_json(payload)
         return
@@ -169,7 +155,8 @@ def _history(args: argparse.Namespace, dictionary: UserDictionary) -> int:
 
 def _status(args: argparse.Namespace, dictionary: UserDictionary) -> int:
     # cli._resolve_default_bundle always resolves --bundle for status.
-    base = udlex.load(args.bundle, dictionary.iso639_3, use_user=False)
+    base = udlex.load(args.bundle, args.language, use_user=False)
+    layered = udlex.load(args.bundle, args.language, user_bundle=dictionary.bundle)
     rows: list[dict[str, Any]] = []
     counts = {
         "new_coverage": 0,
@@ -178,8 +165,31 @@ def _status(args: argparse.Namespace, dictionary: UserDictionary) -> int:
         "redundant": 0,
     }
     for entry in dictionary.entries():
-        base_info = base.lemma(entry.form, info=True)
-        if not base.knows(entry.form):
+        token = entry.form
+        if entry.match == "lower":
+            # It answers every casing: judge it by one where the base differs.
+            # Turkish and Azerbaijani write a capital i with its dot, Dutch opens a
+            # word in ij with two capitals.
+            casings = (
+                token,
+                token.capitalize(),
+                token.upper(),
+                token[:1].replace("i", "İ") + token[1:],
+                token.replace("i", "İ").upper(),
+                token[:2].replace("ij", "IJ") + token[2:],
+            )
+            token = next(
+                (
+                    casing
+                    for casing in casings
+                    if base.lemma(casing) != entry.lemma
+                    and layered.lemma(casing, info=True).source
+                    is udlex.Source.USER_LOWER
+                ),
+                token,
+            )
+        base_info = base.lemma(token, info=True)
+        if not base.knows(token):
             category = "new_coverage"
         elif base_info.lemma == entry.lemma:
             category = "redundant"

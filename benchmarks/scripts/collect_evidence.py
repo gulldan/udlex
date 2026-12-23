@@ -98,6 +98,13 @@ def main(speed: Path, reused: Path, release: Path, out: Path) -> None:
     # The release itself is committed as dictionaries/catalog; keep its digests.
     for name in ("evaluation.json", "EVALUATION.md", "DICTIONARIES.json"):
         sources[f"release/{name}"] = sha256(release / name)
+    index = json.loads((release / "DICTIONARIES.json").read_bytes())
+    copies = [
+        d["iso639_3"]
+        for d in index["dictionaries"]
+        if d["build"]["variant"] == "identity"
+    ]
+    write_json(out / "speed" / "copies.json", copies)
     write_json(out / "sources.json", {"sha256_of_originals": sources})
 
 

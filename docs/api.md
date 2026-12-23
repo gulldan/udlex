@@ -12,16 +12,16 @@ expose a subset.
 
 | Call | Does |
 | --- | --- |
-| `udlex.load("rus")` | Find an installed language by ISO 639-3 code (or treebank name such as `ru_taiga`) and open it. See [where dictionaries are found](quickstart.md#where-dictionaries-are-found). |
+| `udlex.load("rus")` | Find an installed language by ISO 639-3 code (or by the `name` of a lexicon you built) and open it. See [where dictionaries are found](quickstart.md#where-dictionaries-are-found). |
 | `udlex.load(directory, "rus")` | Open a language from one bundle directory. |
 | `udlex.Lexicon(path)` | Open one lexicon directory directly. |
-| `udlex.supported_languages(directory=None)` | `Language` records (code, name, variant, accuracy, entries) without opening any table. |
+| `udlex.supported_languages(bundle=None)` | `Language` records (code, name, variant, `selection_accuracy`, entries) without opening any table. |
 | `udlex.bundle_paths()`, `udlex.bundle_path(iso)` | Where installed dictionaries are, and which directory holds a language. |
 
 Options of `load`:
 
-- `use_rules=True`: guess unknown words from suffix rules. `False` returns
-  them unchanged.
+- `use_rules=True`: guess unknown words, if the package has learned to
+  (variant `full` or `rules`). `False` returns such words unchanged.
 - `use_external=True`: consult the merged dictionary table for forms the
   treebank tables do not cover.
 - `user_bundle=None`: a [user dictionary](user-dictionary.md) root; defaults to
@@ -38,8 +38,8 @@ cannot be opened or was written by an incompatible version.
 
 | Method | Input | Returns |
 | --- | --- | --- |
-| `lemmatize(tokens, *, sentence_initial=None, info=False)` | one or more sentences as a token list | a lemma per token |
-| `lemmatize_many(sentences, *, info=False)` | a list of token lists | a list of lemma lists; GIL released once |
+| `lemmatize(tokens, *, sentence_initial=None, info=False, context=None)` | one or more sentences as a token list | a lemma per token |
+| `lemmatize_many(sentences, *, info=False, context=None)` | a list of token lists | a list of lemma lists; from 128 tokens on, the GIL is released during lookups |
 | `lemma(token, *, sentence_initial=False, info=False)` | one token | its lemma |
 | `knows(token)` | one token | whether a table (not a rule) answers it |
 | `lemma_span(mention, start=0, end=None, *, separators=None)` | an entity mention as text or tokens | its canonical form |
@@ -54,16 +54,21 @@ Shared arguments:
 - `protected` and `entities` (per-token masks for `lemmatize`; `protected`
   and `entity` flags for `lemma`): return a token unchanged, or look it up only
   in the entity table.
-- `upos` and `context` on `lemmatize` pick between the lemmas of an ambiguous
-  form by part of speech or neighbours. They only affect dictionaries built
-  with context keys; the 1.0.0 packages are built without them.
+- `context`: the previous and the next word choose between the lemmas of an
+  ambiguous form where the dictionary has learned it, as the packages from 1.1.0
+  on have. `context=False` gives every token the lemma it has by itself, as
+  `lemma` does.
+- `upos` on `lemmatize`: a part of speech per token, which then chooses first.
 
 A `str` passed as `tokens` is refused with `TypeError` instead of being read
 as characters. A lemma spelled like its token is the same string object.
 
 `lemma_span` is for named-entity mentions found by your own NER: it looks the
-whole span up in the entity table first, then falls back to the token chain,
-and returns the surface unchanged when nothing answers.
+whole span up in the user dictionary, then in the entity table. A single word
+then falls back to the token chain; a mention of several words comes back
+unchanged. That is the usual case: outside Vietnamese, the entity tables of the
+released packages hold almost only single words. Stored names have single spaces:
+where a line may break inside a mention, pass `mention.split()`.
 
 ### Provenance
 
@@ -76,21 +81,38 @@ string for logs.
 | `external`, `external_lower` | the merged dictionary table |
 | `entity`, `entity_lower` | the isolated entity table |
 | `user`, `user_lower` | a user-dictionary override |
-| `phrase`, `composed`, `context` | span patterns, multiword composition, a context key |
-| `rule` | a suffix guess |
+| `context` | treebank vocabulary, chosen by the neighbours or the part of speech |
+| `phrase`, `composed` | span patterns, multiword composition |
+| `rule` | a guess for an unknown word |
 | `identity` | nothing matched; the token is returned |
 | `protected` | the caller asked to keep the token |
 
 `Source.is_known()` is true when a stored entry answered;
 `Source.is_lemmatized()` is false only for `identity` and `protected`.
 
+A word without a treebank entry is also looked up the way the dictionary may
+spell it, when it holds a typographic apostrophe (`’`, `‘`, `ʼ`, `ʻ`) or hyphen,
+a soft hyphen or another invisible character, in Persian and Urdu `ي ك` for
+`ی ک`, in Romanian `ş ţ` for `ș ț`. `l’` answers as `l'` does, with the same
+source. A lemma that comes from another dictionary than the treebank keeps the
+apostrophe of the word: `м’яти` gives `м’ята`.
+
+A word that no table holds is asked once more without the stress and other marks
+beside its Greek, Cyrillic, Armenian or Hebrew letters, in one script when it
+mixes look-alike Latin and Cyrillic letters, with a single accent when it is
+Greek, with `у` for a first `ў` (Belarusian after a vowel) and, in Romanian, with
+`â` for an inner `î` (as before 1993): `плато́` then answers as `плато` does, with
+the same lemma and source. Names, spans of one word and context keys are found in
+the same spellings.
+
 ### Lexicon metadata
 
 A loaded `Lexicon` reports `name`, `language`, `iso639_3`, `variant`
 (which stages the package ships: `full`, `lookup` without suffix rules, `rules`
 without the dictionary table, `corpus` without both, `identity` without any),
-`accuracy` and `baseline` (test accuracy and copy baseline, `None` if
-unmeasured), `generation` and `format_version`, and, with a user dictionary,
+`accuracy` and `baseline` (test accuracy and copy baseline; `None` in the
+released packages, whose scores are in [languages.md](languages.md)),
+`generation` and `format_version`, and, with a user dictionary,
 `has_user_dictionary` and `user_entries`.
 
 ### Building
@@ -106,41 +128,54 @@ build sources of a local lexicon.
 | --- | --- |
 | `UDLEX_BUNDLE` | Use this bundle directory instead of the installed wheels. |
 | `UDLEX_USER_BUNDLE` | Default user-dictionary root for `load` and the command line. |
-| `UDLEX_DICTIONARIES` | Base URL or local directory `udlex install` takes the wheels from (default: the v1.0.0 release). |
+| `UDLEX_DICTIONARIES` | Base URL or local directory `udlex install` takes the wheels from (default: the v1.1.0 release). |
+
+An empty variable counts as unset.
 
 ## Command line
 
 `udlex [--bundle DIR] [--user-bundle DIR] [--no-user] COMMAND`. Run
-`udlex COMMAND --help` for every option.
+`udlex COMMAND --help` for every option and `udlex --version` for the version.
 
 | Command | Does |
 | --- | --- |
-| `install ISO...` | Install dictionary wheels from the v1.0.0 release with `uv pip` bound to this interpreter, or its pip when uv is absent; in a uv project, print the `uv add` command that keeps them. `--dry-run` prints the wheel locations. |
+| `install ISO...` | Install dictionary wheels from the v1.1.0 release with `uv pip` bound to this interpreter, or its pip when uv is absent or the environment is not writable (on Windows, whenever it has pip); in a uv project, print the `uv add` command that keeps them. `--dry-run` prints the wheel locations. |
 | `languages [PATTERN]` | List dictionaries with accuracy, copy baseline, entries and variant. |
-| `lemma ISO [TOKEN...]` | Print one lemma per token; reads standard input when no token is given. `-q` drops the header, `--lookup-only` disables guesses, `--with-info`/`--json` add the source, `--entity`/`--protected` as in Python. |
+| `lemma ISO [TOKEN...]` | Print one lemma per token; reads standard input, one token per line, when no token is given; a blank line stays blank (with `--json` an object of the empty token) and ends a sentence. `-q` drops the header, `--lookup-only` disables guesses, `--with-info`/`--json` add the source, `--entity`/`--protected` as in Python. |
 | `user-dict ...` | Manage [overrides](user-dictionary.md): `init`, `set`, `remove`, `import`, `list`, `history`, `rollback`, `status`, `verify`. |
 | `verify` | Open every lexicon of a bundle and report failures. |
 | `compile [ISO...]` | Compile retained source tables of a local bundle; `--prune` deletes them afterwards. |
 
-Put options before the language or after the tokens, not between tokens.
+Put options before the language or after the tokens, not between tokens. Input
+and output are UTF-8 in every locale; `PYTHONIOENCODING` overrides that.
 
 ## C API
 
-The C library reads the same dictionaries without Python. Build it with Rust
-and Cargo:
+The C library reads the same dictionaries without Python. The
+[v1.1.0 release](https://github.com/gulldan/udlex/releases/tag/v1.1.0) has it
+prebuilt for Linux (glibc 2.28 or later) and macOS, with the header, as
+`udlex-native-1.1.0-<platform>.tar.gz`. Or build it with Rust and Cargo:
 
 ```sh
 cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi
 ```
 
-Link `libudlex_capi` from `rust/target/release` and include
-[`rust/capi/include/udlex.h`](../rust/capi/include/udlex.h). All strings are
-UTF-8 byte ranges with explicit lengths, without terminators.
+Include [`rust/capi/include/udlex.h`](../rust/capi/include/udlex.h) and link
+`libudlex_capi`. The program looks for the shared library in the `-rpath`
+directory:
+
+```sh
+cc app.c -I rust/capi/include -L rust/target/release -ludlex_capi \
+  -Wl,-rpath,"$PWD/rust/target/release"
+```
+
+All strings are UTF-8 byte ranges with explicit lengths, without terminators.
 
 | Function | Does |
 | --- | --- |
 | `udlex_native_load(bundle, len, language, len, use_rules, &out)` | Open a language in a bundle directory. |
 | `udlex_native_open(path, len, &out)` | Open one lexicon directory. |
+| `udlex_native_open_error(out, cap, &out_len)` | Write why the last `OPEN_FAILED` of this thread happened. |
 | `udlex_native_lemma(lexicon, token, len, sentence_initial, out, cap, &out_len)` | Write the lemma of one token into `out`. |
 | `udlex_native_close(lexicon)` | Close a handle; `NULL` is allowed. |
 | `udlex_native_version()` | Static version string. |

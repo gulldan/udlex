@@ -2,8 +2,10 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::generation::write_file;
-use super::runtime::read_to_string;
-use super::table::{Bytes, da_search, decode_varint, index_matches, lookup_inline, max_output};
+use super::runtime::{open_encoded, read_to_string};
+use super::table::{
+    Bytes, da_search, decode_varint, has_footer, index_matches, lookup_inline, measure,
+};
 use super::*;
 use crate::probe::Options;
 use yada::builder::DoubleArrayBuilder;
@@ -124,6 +126,48 @@ fn trie(keys: &[&str]) -> (DoubleArray<Bytes>, Vec<(String, u32)>) {
     (array, rows)
 }
 
+#[test]
+fn a_rule_that_leads_to_a_known_lemma_goes_before_a_likelier_one() {
+    let pairs = [
+        ("houses", "house"),
+        ("roses", "rose"),
+        ("noses", "nose"),
+        ("cases", "case"),
+        ("buses", "bus"),
+        ("gas", "gas"),
+        ("us", "us"),
+    ]
+    .map(|(form, lemma)| pair(form, lemma));
+    let tables = crate::train::build(&pairs, vec![("lens".to_owned(), "lens".to_owned())]);
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_known");
+    stage(&root, &tables, &[], pairs.len())
+        .compile_and_publish()
+        .unwrap();
+    let lexicon = Lexicon::open(&root).unwrap();
+    let view = crate::train::View::new(
+        &tables,
+        crate::train::Thresholds::default(),
+        crate::train::Variant::Full,
+    );
+    for (token, lemma) in [
+        ("gases", "gas"),   // the treebank knows it
+        ("lenses", "lens"), // the dictionary knows it
+        ("vases", "vase"),  // nobody knows `vas`
+        ("uses", "use"),    // two letters are no evidence for `us`
+    ] {
+        assert_eq!(lexicon.lemma(token, false), lemma);
+        assert_eq!(view.lemma(token, false), lemma);
+    }
+    // A stage that is switched off has no say here either.
+    let without_dictionary = Options {
+        use_external: false,
+        ..Options::default()
+    };
+    let answer = lexicon.lemma_with_info("lenses", false, without_dictionary);
+    assert_eq!(answer.lemma, "lense");
+}
+
 /// The hand-rolled walk must answer exactly what `yada`'s safe one answers;
 /// it reimplements the dependency's bit layout.
 #[test]
@@ -198,7 +242,7 @@ fn the_node_walk_finds_the_same_largest_value_as_streaming() {
     }
 
     assert_eq!(streamed, 99_000);
-    assert_eq!(max_output(map.as_fst()), streamed);
+    assert_eq!(measure(map.as_fst()), Some((rows.len(), streamed)));
 }
 
 /// Malformed inline payloads must not wrap their cut length or pick one lemma
@@ -337,6 +381,7 @@ fn sentence_batch_matches_scalar_probes_and_surface_casing() {
                 crate::Source::Identity,
             ]
         );
+        assert!(lexicon.knows("cats") && !lexicon.knows("hats"));
         let batch = lexicon.lemmatize(&tokens);
         assert_eq!(
             batch,
@@ -417,6 +462,171 @@ fn the_language_code_in_metadata_reaches_the_probe_casing() {
         set_test_iso(&root, iso);
         let lexicon = Lexicon::open(&root).unwrap();
         assert_eq!(lexicon.casing(), expected, "{iso}");
+    }
+}
+
+#[test]
+fn a_look_alike_letter_finds_the_stored_word_where_the_language_has_its_own() {
+    let persian = [
+        ("\u{6CC}\u{6A9}", "one"),
+        ("\u{6A9}\u{62A}\u{627}\u{628}\u{6CC}", "book"),
+    ];
+    let romanian = [
+        ("ora\u{219}ul", "ora\u{219}"),
+        ("na\u{21B}iunea", "na\u{21B}iune"),
+    ];
+    for (iso, rows, typed, lemma) in [
+        ("pes", &persian[..], "\u{64A}\u{643}", "one"),
+        (
+            "urd",
+            &persian,
+            "\u{643}\u{62A}\u{627}\u{628}\u{64A}",
+            "book",
+        ),
+        ("brh", &persian, "\u{64A}\u{643}", "one"),
+        ("ckb", &persian, "\u{64A}\u{643}", "one"),
+        ("kas", &persian, "\u{64A}\u{643}", "one"),
+        ("arb", &persian, "\u{64A}\u{643}", "\u{64A}\u{643}"),
+        ("ron", &romanian, "Ora\u{15F}ul", "ora\u{219}"),
+        ("ron", &romanian, "ORA\u{15E}UL", "ora\u{219}"),
+        ("ron", &romanian, "na\u{163}iunea", "na\u{21B}iune"),
+        ("ron", &romanian, "NA\u{162}IUNEA", "na\u{21B}iune"),
+        ("tur", &romanian, "ora\u{15F}ul", "ora\u{15F}ul"),
+    ] {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("xx_test");
+        let rows: Vec<_> = rows.iter().map(|(form, lemma)| pair(form, lemma)).collect();
+        publish_sources(&root, &rows);
+        compile(&root).unwrap();
+        set_test_iso(&root, iso);
+        let lexicon = Lexicon::open(&root).unwrap();
+        assert_eq!(lexicon.lemma(typed, false), lemma, "{iso} {typed}");
+    }
+}
+
+#[test]
+fn a_lemma_from_another_dictionary_keeps_the_apostrophe_of_the_text() {
+    let pairs = [
+        ("aujourd'hui", "aujourd'hui"),
+        ("boys'", "boy"),
+        ("girls'", "girl"),
+        ("dogs'", "dog"),
+    ]
+    .map(|(form, lemma)| pair(form, lemma));
+    let external = [("м'яти", "м'ята"), ("elvesʼ", "elf")]
+        .map(|(form, lemma)| (form.to_owned(), lemma.to_owned()))
+        .into();
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_test");
+    let tables = crate::train::build(&pairs, external);
+    stage(&root, &tables, &[], pairs.len())
+        .compile_and_publish()
+        .unwrap();
+    let lexicon = Lexicon::open(&root).unwrap();
+    for (typed, lemma, source) in [
+        ("aujourd’hui", "aujourd'hui", crate::Source::Exact),
+        ("м’яти", "м’ята", crate::Source::External),
+        ("мʼяти", "мʼята", crate::Source::External),
+        // The rule for `'` serves the sign typed for it, not the letter `ʼ`.
+        ("cats’", "cat", crate::Source::Rule),
+        ("catsʼ", "catsʼ", crate::Source::Identity),
+        // It stands back behind a word that a dictionary spells with `ʼ`.
+        ("elves’", "elf", crate::Source::External),
+    ] {
+        let answer = lexicon.lemma_with_info(typed, false, Options::default());
+        assert_eq!((answer.lemma.as_ref(), answer.source), (lemma, source));
+    }
+}
+
+#[test]
+fn a_word_stored_with_a_hidden_character_is_found_as_typed() {
+    let external = [("ba\u{AD}hirden", "bahir"), ("bahirden", "ba")]
+        .map(|(form, lemma)| (form.to_owned(), lemma.to_owned()));
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_test");
+    let pairs = [pair("ev", "ev")];
+    let tables = crate::train::build(&pairs, external.to_vec());
+    stage(&root, &tables, &[], pairs.len())
+        .compile_and_publish()
+        .unwrap();
+    let lexicon = Lexicon::open(&root).unwrap();
+    for (typed, lemma) in [("ba\u{AD}hirden", "bahir"), ("bahir\u{AD}den", "ba")] {
+        let answer = lexicon.lemma_with_info(typed, false, Options::default());
+        assert_eq!(answer.lemma, lemma);
+        assert_eq!(answer.source, crate::Source::External);
+    }
+}
+
+#[test]
+fn an_unknown_word_is_asked_again_in_its_dictionary_spelling() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_test");
+    let rows = [
+        ("замку", "замок"),
+        ("за́мку", "за́мок"),
+        ("матері", "мати"),
+        ("сітуацыях", "сітуацыя"),
+        ("λαγόν", "λαγός"),
+        ("ἄνθρωπον", "ἄνθρωπος"),
+        ("увядзення", "увядзенне"),
+        ("воўка", "воўк"),
+        ("cats", "cat"),
+        ("vânzătorilor", "vânzător"),
+        ("întâlnirii", "întâlnire"),
+        ("ọ", "wọ́n"),
+        ("котами", "кот"),
+        ("домами", "дом"),
+        ("столами", "стол"),
+    ];
+    publish_sources(&root, &rows.map(|(form, lemma)| pair(form, lemma)));
+    compile(&root).unwrap();
+    set_test_iso(&root, "ron");
+    let lexicon = Lexicon::open(&root).unwrap();
+    for (typed, lemma) in [
+        ("ма́тері", "мати"),
+        ("Ма́тері", "мати"),
+        ("сiтуацыях", "сітуацыя"),
+        ("λαγὸν", "λαγός"),
+        ("ἄνθρωπόν", "ἄνθρωπος"),
+        ("ўвядзення", "увядзенне"),
+        ("Ўвядзення", "увядзенне"),
+        ("во́ўка", "воўк"),
+        // With a Cyrillic `а`.
+        ("cаts", "cat"),
+        ("vînzătorilor", "vânzător"),
+        ("VÎNZĂTORILOR", "vânzător"),
+        ("întîlnirii", "întâlnire"),
+        // An entry of its own wins, and an unknown word stays as it is.
+        ("за́мку", "за́мок"),
+        ("не́бо", "не́бо"),
+        // Only the tables are asked again, not the rule for `ами`.
+        ("слонами́", "слонами́"),
+        ("\u{301}", "\u{301}"),
+        // A tone makes another word of a Yoruba one.
+        ("ọ́", "ọ́"),
+    ] {
+        assert_eq!(lexicon.lemma(typed, false), lemma);
+    }
+
+    // Elsewhere `î` makes another word: French `butît` is of `butir`, `butât` of `buter`.
+    set_test_iso(&root, "fra");
+    let lexicon = Lexicon::open(&root).unwrap();
+    assert_eq!(lexicon.lemma("întîlnirii", false), "întîlnire");
+}
+
+#[test]
+fn a_lowercase_word_gets_no_capital_from_the_capitalised_ones_of_the_treebank() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_test");
+    publish_sources(&root, &[pair("Renewables", "Renewable")]);
+    compile(&root).unwrap();
+    let lexicon = Lexicon::open(&root).unwrap();
+    for (typed, lemma) in [
+        ("renewables", "renewable"),
+        ("Renewables", "Renewable"),
+        ("RENEWABLES", "Renewable"),
+    ] {
+        assert_eq!(lexicon.lemma(typed, false), lemma);
     }
 }
 
@@ -550,6 +760,28 @@ fn wheel_manifests_merge_without_scratch_fallback() {
             .unwrap()
             .lemma("dogs", false),
         "dog"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_wheel_manifest_is_read() {
+    let temporary = tempfile::tempdir().unwrap();
+    let [stored, linked] = ["stored", "linked"].map(|name| temporary.path().join(name));
+    write_wheel_manifest(&stored, "zxx", "zxx", "zxx", Some("g1"));
+    let folder = Path::new(super::catalog::WHEEL_MANIFESTS);
+    let manifest = stored.join(folder).join("udlex_dict_zxx.json");
+    std::fs::rename(&manifest, stored.join("manifest")).unwrap();
+    std::os::unix::fs::symlink(stored.join("manifest"), &manifest).unwrap();
+    std::fs::create_dir(&linked).unwrap();
+    std::os::unix::fs::symlink(stored.join(folder), linked.join(folder)).unwrap();
+
+    let error = load(&linked, "zxx").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with(linked.join("zxx").to_str().unwrap()),
+        "{error}"
     );
 }
 
@@ -831,7 +1063,7 @@ fn loading_one_manifest_row_does_not_scan_unrelated_lexicon_metadata() {
 }
 
 #[test]
-fn pruning_publishes_a_runtime_only_generation_without_mutating_readers() {
+fn pruning_deletes_all_sources_and_no_table_a_reader_may_open() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("xx_prune");
     publish_sources(&root, &[pair("cats", "cat")]);
@@ -842,11 +1074,18 @@ fn pruning_publishes_a_runtime_only_generation_without_mutating_readers() {
     assert!(prune(&root).unwrap());
     let after = resolve_generation(&root).unwrap().directory;
     assert_ne!(before, after);
-    assert!(SOURCES.into_iter().all(|name| before.join(name).is_file()));
-    assert!(SOURCES.into_iter().all(|name| !after.join(name).exists()));
     assert_eq!(old.lemma("cats", false), "cat");
-    assert_eq!(Lexicon::open(&root).unwrap().lemma("cats", false), "cat");
+    for directory in [&before, &after] {
+        assert!(SOURCES.iter().all(|name| !directory.join(name).exists()));
+        let lexicon = Lexicon::open(directory).unwrap();
+        assert_eq!(lexicon.lemma("cats", false), "cat");
+    }
     assert!(!prune(&root).unwrap());
+
+    // What udlex 1.0 left behind when it pruned.
+    write_file(&before.join("exact.tsv"), b"cats\t0\n").unwrap();
+    assert!(prune(&root).unwrap());
+    assert!(!before.join("exact.tsv").exists());
 }
 
 #[test]
@@ -880,6 +1119,22 @@ fn pruning_cuts_lemmas_only_long_hybrid_keys_reference() {
 }
 
 #[test]
+fn compile_and_prune_leave_nothing_where_there_is_no_lexicon() {
+    let temporary = tempfile::tempdir().unwrap();
+    let missing = temporary.path().join("xx_missing");
+    let other = temporary.path().join("xx_other");
+    std::fs::create_dir(&other).unwrap();
+
+    for root in [&missing, &other] {
+        assert!(compile(root).is_err());
+        assert!(prune(root).is_err());
+    }
+
+    assert!(!missing.exists());
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+}
+
+#[test]
 fn advisory_writer_lock_survives_stale_files_but_blocks_live_writers() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("xx_lock");
@@ -890,7 +1145,8 @@ fn advisory_writer_lock_survives_stale_files_but_blocks_live_writers() {
     let first = GenerationWriter::begin(&root).unwrap();
     assert!(matches!(
         GenerationWriter::begin(&root),
-        Err(Error::Io { .. })
+        Err(Error::Io { source, .. })
+            if source.to_string().starts_with("another process is building")
     ));
     drop(first);
 
@@ -899,6 +1155,72 @@ fn advisory_writer_lock_survives_stale_files_but_blocks_live_writers() {
     let recovered = GenerationWriter::begin(&root).unwrap();
     drop(recovered);
     assert!(lock_path.is_file());
+}
+
+#[test]
+fn a_build_that_fails_takes_away_only_what_it_made() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_refused");
+    let build = |iso: &str| {
+        let tables = crate::train::build(&[pair("cats", "cat")], Vec::new());
+        let writer = stage(&root, &tables, &[], 1);
+        // Only a reader checks the code, so a wrong one fails at the very end.
+        let meta = writer.directory().join("meta.json");
+        write_file(
+            &meta,
+            read_to_string(&meta)
+                .unwrap()
+                .replace("zxx", iso)
+                .as_bytes(),
+        )
+        .unwrap();
+        writer.compile_and_publish()
+    };
+
+    assert!(build("ZXX").is_err());
+    assert!(!root.exists());
+
+    build("zxx").unwrap();
+    assert!(build("ZXX").is_err());
+    assert_eq!(Lexicon::open(&root).unwrap().lemma("cats", false), "cat");
+    let kept = std::fs::read_dir(root.join(GENERATIONS)).unwrap().count();
+    assert_eq!(kept, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_writer_that_cannot_start_leaves_no_directory() {
+    let temporary = tempfile::tempdir().unwrap();
+    // Close to the longest path the system takes, every step fails for some name:
+    // the lock, the directory of the generations and the staging directory.
+    let mut parent = temporary.path().to_owned();
+    let step = "d".repeat(100);
+    while std::fs::create_dir(parent.join(&step)).is_ok() {
+        parent.push(&step);
+    }
+    parent.pop();
+    for length in 1..=255 {
+        let root = parent.join("x".repeat(length));
+        drop(GenerationWriter::begin(&root));
+        assert!(!root.exists(), "{length}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_build_does_not_have_to_list_the_bundle() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bundle = tempfile::tempdir().unwrap();
+    let mode = |mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&bundle, permissions).unwrap();
+    };
+    mode(0o300);
+    let published = GenerationWriter::begin(&bundle.path().join("xx_unlisted"))
+        .unwrap()
+        .publish();
+    mode(0o700);
+    published.unwrap();
 }
 
 #[test]
@@ -917,6 +1239,68 @@ fn publishing_replaces_an_existing_current_pointer() {
         read_to_string(&root.join(CURRENT)).unwrap().trim(),
         second_id
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_last_flush_does_not_report_a_live_build_as_failed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_flush");
+    GenerationWriter::begin(&root).unwrap().publish().unwrap();
+    let writer = GenerationWriter::begin(&root).unwrap();
+    let live = writer.id().to_owned();
+    // A directory that cannot be read cannot be flushed either.
+    let mode = |mode| {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o300);
+    let published = writer.publish().map(drop);
+    mode(0o700);
+    assert_eq!(read_to_string(&root.join(CURRENT)).unwrap().trim(), live);
+    published.unwrap();
+}
+
+#[test]
+fn a_rebuild_repairs_damaged_files_and_keeps_the_others() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_damaged");
+    publish_with_entities(&root, "Paris", "paris");
+    let table = entity_table_path(&root);
+    let strings = std::fs::metadata(table.with_file_name("strings.txt")).unwrap();
+
+    for path in [table.clone(), table.with_file_name("meta.json")] {
+        let intact = std::fs::read(&path).unwrap();
+        for left in [Some(intact.get(1..).unwrap()), None] {
+            match left {
+                Some(bytes) => std::fs::write(&path, bytes).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            publish_with_entities(&root, "Paris", "paris");
+            assert_eq!(std::fs::read(&path).unwrap(), intact);
+        }
+    }
+
+    let kept = std::fs::metadata(table.with_file_name("strings.txt")).unwrap();
+    assert!(crate::secure_fs::same_file(&strings, &kept));
+    let generations = std::fs::read_dir(root.join(GENERATIONS)).unwrap().count();
+    assert_eq!(generations, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn publishing_leaves_links_beside_the_generations_alone() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_link");
+    publish_sources(&root, &[pair("cats", "cat")]);
+    for directory in [root.clone(), root.join(GENERATIONS)] {
+        std::os::unix::fs::symlink("elsewhere", directory.join("latest")).unwrap();
+    }
+
+    publish_sources(&root, &[pair("mice", "mouse")]);
+    compile(&root).unwrap();
+
+    assert_eq!(Lexicon::open(&root).unwrap().lemma("mice", false), "mouse");
 }
 
 #[cfg(unix)]
@@ -962,44 +1346,34 @@ fn compiler_detects_a_symlink_swap_after_opening_its_source_descriptor() {
 
 #[cfg(unix)]
 #[test]
-fn runtime_refuses_symlinked_metadata_without_reading_the_target() {
-    use std::os::unix::fs::symlink;
-
+fn a_lexicon_laid_out_as_links_opens_and_is_checked_like_any_other() {
     let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path().join("xx_meta_link");
+    let [root, store] = ["xx_links", "store"].map(|name| temporary.path().join(name));
     publish_sources(&root, &[pair("cats", "cat")]);
     compile(&root).unwrap();
-    let resolved = resolve_generation(&root).unwrap();
-    let metadata = resolved.directory.join("meta.json");
-    let outside = temporary.path().join("outside-meta.json");
-    std::fs::copy(&metadata, &outside).unwrap();
-    let sentinel = std::fs::read(&outside).unwrap();
-    std::fs::remove_file(&metadata).unwrap();
-    symlink(&outside, &metadata).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    let directory = resolve_generation(&root).unwrap().directory;
+    let files = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    for file in files
+        .chain([root.join("current")])
+        .filter(|file| file.is_file())
+    {
+        let stored = store.join(file.file_name().unwrap());
+        std::fs::rename(&file, &stored).unwrap();
+        std::os::unix::fs::symlink(&stored, &file).unwrap();
+    }
+    std::fs::rename(&directory, store.join("generation")).unwrap();
+    std::os::unix::fs::symlink(store.join("generation"), &directory).unwrap();
+    assert_eq!(Lexicon::open(&root).unwrap().lemma("cats", false), "cat");
 
-    assert!(matches!(Lexicon::open(&root), Err(Error::Invalid { .. })));
-    assert_eq!(std::fs::read(&outside).unwrap(), sentinel);
-}
-
-#[cfg(unix)]
-#[test]
-fn runtime_refuses_symlinked_payload_even_when_the_bytes_match() {
-    use std::os::unix::fs::symlink;
-
-    let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path().join("xx_payload_link");
-    publish_sources(&root, &[pair("cats", "cat")]);
-    compile(&root).unwrap();
-    let resolved = resolve_generation(&root).unwrap();
-    let payload = resolved.directory.join("strings.txt");
-    let outside = temporary.path().join("outside-strings.txt");
-    std::fs::copy(&payload, &outside).unwrap();
-    let sentinel = std::fs::read(&outside).unwrap();
-    std::fs::remove_file(&payload).unwrap();
-    symlink(&outside, &payload).unwrap();
-
-    assert!(matches!(Lexicon::open(&root), Err(Error::Invalid { .. })));
-    assert_eq!(std::fs::read(&outside).unwrap(), sentinel);
+    std::fs::write(store.join("strings.txt"), "dog\n").unwrap();
+    assert!(matches!(Lexicon::open(&root), Err(Error::Integrity { .. })));
+    std::fs::remove_file(store.join("current")).unwrap();
+    assert!(
+        matches!(Lexicon::open(&root), Err(Error::Io { path, .. }) if path == root.join("current"))
+    );
 }
 
 #[test]
@@ -1054,7 +1428,7 @@ fn writer_lock_never_follows_a_symlink() {
 }
 
 #[test]
-fn a_tampered_generation_is_rejected_before_mapping() {
+fn a_tampered_generation_is_rejected() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("xx_hash");
     publish_sources(&root, &[pair("cats", "cat")]);
@@ -1062,6 +1436,26 @@ fn a_tampered_generation_is_rejected_before_mapping() {
     let resolved = resolve_generation(&root).unwrap();
     std::fs::write(resolved.directory.join("strings.txt"), "wrong\n").unwrap();
     assert!(matches!(Lexicon::open(&root), Err(Error::Integrity { .. })));
+}
+
+/// Whatever the parser makes of the damage it meets first, the digest has the
+/// last word.
+#[test]
+fn a_damaged_table_fails_its_digest_wherever_the_damage_is() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_table");
+    publish_sources(&root, &[pair("long-forms", "long-form")]);
+    compile(&root).unwrap();
+    let directory = resolve_generation(&root).unwrap().directory;
+    let path = directory.join("exact.hybrid");
+    let good = std::fs::read(&path).unwrap();
+    for at in 0..good.len() {
+        let mut damaged = good.clone();
+        *damaged.get_mut(at).unwrap() ^= 0x80;
+        std::fs::write(&path, damaged).unwrap();
+        let error = Lexicon::open(&root).unwrap_err();
+        assert!(matches!(error, Error::Integrity { .. }), "{at}: {error}");
+    }
 }
 
 #[test]
@@ -1527,32 +1921,25 @@ fn language_names_cannot_escape_the_bundle() {
     ));
 }
 
-/// Opening must not read the entity table, and asking must; deleting the file
-/// after the open proves it.
+/// A loaded lexicon needs its files no more: an upgrade may take them away.
+#[cfg(unix)]
 #[test]
-fn opening_defers_the_entity_table_until_something_asks() {
+fn a_loaded_lexicon_keeps_its_entities_when_its_files_go() {
     let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path().join("xx_deferred");
+    let root = temporary.path().join("xx_upgraded");
     publish_with_entities(&root, "Open AI", "OpenAI");
-
     let lexicon = Lexicon::open(&root).unwrap();
-    assert!(!lexicon.entities_ready());
-    // Ordinary lemmatisation is unaffected, table or no table.
-    assert_eq!(lexicon.lemma("cats", false), "cat");
-    assert!(!lexicon.entities_ready());
+    std::fs::remove_dir_all(&root).unwrap();
 
     let options = crate::probe::Options::default();
     let answer = lexicon.lemma_span_with_info("Open AI", &["Open", "AI"], None, false, options);
     assert_eq!(answer.lemma, "OpenAI");
     assert_eq!(answer.source, crate::probe::Source::Entity);
-    assert!(lexicon.entities_ready());
-    lexicon.ensure_entities().unwrap();
 }
 
-/// A damaged entity table still fails closed — later, and every time, never
-/// decaying into silent identity answers.
+/// A damaged entity table is refused at open, as every other table is.
 #[test]
-fn a_damaged_entity_table_fails_on_every_request_not_at_open() {
+fn a_damaged_entity_table_is_refused_at_open() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("xx_damaged");
     publish_with_entities(&root, "Open AI", "OpenAI");
@@ -1563,19 +1950,13 @@ fn a_damaged_entity_table_fails_on_every_request_not_at_open() {
     *bytes.last_mut().unwrap() ^= 0xFF;
     write_file(&table, &bytes).unwrap();
 
-    let lexicon = Lexicon::open(&root).unwrap();
-    assert_eq!(lexicon.lemma("cats", false), "cat");
-    for _ in 0..3 {
-        let error = lexicon.ensure_entities().unwrap_err();
-        assert!(matches!(error, Error::Integrity { .. }), "{error}");
-        assert!(!lexicon.entities_ready());
-    }
+    let error = Lexicon::open(&root).unwrap_err();
+    assert!(matches!(error, Error::Integrity { .. }), "{error}");
 }
 
-/// A truncated or missing entity table is still refused at open; only the
-/// digest is deferred.
+/// A truncated or missing entity table is refused at open.
 #[test]
-fn a_missing_or_resized_entity_table_is_still_refused_at_open() {
+fn a_missing_or_resized_entity_table_is_refused_at_open() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("xx_resized");
     publish_with_entities(&root, "Open AI", "OpenAI");
@@ -1591,8 +1972,47 @@ fn a_missing_or_resized_entity_table_is_still_refused_at_open() {
     assert!(matches!(error, Error::Io { .. }), "{error}");
 }
 
-/// A mention handed over whole answers exactly as its token form does,
-/// deferred entity table included.
+/// A table of another build opens on its own: only the counts in the metadata
+/// and the number of strings show that it does not belong here.
+#[test]
+fn a_table_of_another_build_is_refused() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_mixed");
+    publish_with_entities(&root, "OpenAI", "OpenAI");
+    let directory = resolve_generation(&root).unwrap().directory;
+    let path = directory.join("meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_str(&read_to_string(&path).unwrap()).unwrap();
+    let refusal = |meta: &serde_json::Value| {
+        write_file(&path, &render_meta(meta)).unwrap();
+        Lexicon::open(&root).unwrap_err().to_string()
+    };
+    for name in ["strings", "exact", "entities"] {
+        let mut changed = meta.clone();
+        *changed.pointer_mut(&format!("/entries/{name}")).unwrap() = 7.into();
+        let error = refusal(&changed);
+        assert!(error.contains("metadata declares"), "{name}: {error}");
+    }
+
+    // The tables of this build beside the strings of a smaller one.
+    for (text, offsets, table) in [
+        ("", vec![0; 4], "exact.hybrid"),
+        ("cat\n", vec![0, 0, 0, 0, 4, 0, 0, 0], "entities.da"),
+    ] {
+        write_file(&directory.join("strings.txt"), text.as_bytes()).unwrap();
+        write_file(&directory.join("strings.idx"), &offsets).unwrap();
+        *meta.pointer_mut("/entries/strings").unwrap() = text.lines().count().into();
+        for name in ["strings.txt", "strings.idx"] {
+            let sealed = serde_json::to_value(file_integrity(&directory.join(name)).unwrap());
+            *meta.pointer_mut(&format!("/files/{name}")).unwrap() = sealed.unwrap();
+        }
+        let expected = format!("{table}: invalid bundle: string identifier");
+        let error = refusal(&meta);
+        assert!(error.contains(&expected), "{error}");
+    }
+}
+
+/// A mention handed over whole answers exactly as its token form does.
 #[test]
 fn a_whole_string_mention_answers_like_the_token_form_it_replaces() {
     let temporary = tempfile::tempdir().unwrap();
@@ -1606,7 +2026,6 @@ fn a_whole_string_mention_answers_like_the_token_form_it_replaces() {
         .unwrap();
     let tokens = lexicon.lemma_span_with_info("Open AI", &["Open", "AI"], None, false, options);
     assert_eq!((&text.lemma, text.source), (&tokens.lemma, tokens.source));
-    assert!(lexicon.entities_ready());
 
     // The gap belongs to the mention: a wider one is a different key and the
     // surface comes back with both spaces intact.
@@ -1632,28 +2051,6 @@ fn a_whole_string_mention_answers_like_the_token_form_it_replaces() {
             "{surface:?}"
         );
     }
-}
-
-/// Concurrent first questions open the table once and all see the same one.
-#[test]
-fn concurrent_first_entity_questions_open_the_table_once() {
-    let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path().join("xx_racing");
-    publish_with_entities(&root, "Open AI", "OpenAI");
-    let lexicon = Lexicon::open(&root).unwrap();
-
-    let options = crate::probe::Options::default();
-    std::thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| {
-                let answer =
-                    lexicon.lemma_span_with_info("Open AI", &["Open", "AI"], None, false, options);
-                assert_eq!(answer.lemma, "OpenAI");
-                lexicon.ensure_entities().unwrap();
-            });
-        }
-    });
-    assert!(lexicon.entities_ready());
 }
 
 #[test]
@@ -1706,7 +2103,10 @@ fn phrase_patterns_answer_only_uncovered_multiword_spans() {
     publish_with_entities_and_phrases(
         &root,
         &[("Нижнего Новгорода", "Нижний Новгород")],
-        &[(NIZHNY_KEY, NIZHNY_PATTERN)],
+        &[
+            (NIZHNY_KEY, NIZHNY_PATTERN),
+            ("es\u{1f}rs", "s\u{1f}\u{301}\u{1f}s\u{1f}"),
+        ],
     );
     let lexicon = Lexicon::open(&root).unwrap();
     let options = Options::default().entity_lookup();
@@ -1749,6 +2149,11 @@ fn phrase_patterns_answer_only_uncovered_multiword_spans() {
         options,
     );
     assert_eq!(hyphenated.lemma, "Дальний-Город");
+
+    // An added accent composes with the letter it lands on.
+    let composed =
+        lexicon.lemma_span_with_info("Cafes Noirs", &["Cafes", "Noirs"], None, false, options);
+    assert_eq!(composed.lemma, "Caf\u{e9} Noir");
 }
 
 #[test]
@@ -1870,6 +2275,46 @@ fn a_phrase_source_row_must_be_a_unique_non_empty_key_and_pattern() {
     assert!(crate::train::write_phrase_source(&tabbed, &destination).is_err());
 }
 
+/// The files as releases 1.0.0 and 1.0.1 write them. A change that alters them
+/// has to show that published dictionaries still open and that the released
+/// readers open the new ones.
+#[test]
+fn a_dictionary_keeps_the_bytes_of_released_versions() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_released");
+    let writer = stage(&root, &crate::train::build(&[], Vec::new()), &[], 1);
+    let rule = (3_u64 << 56) | (1_u64 << 48) | 3;
+    for (name, rows) in [
+        ("strings.txt", "cat\nкот\nOpenAI\ny\nhamster\n"),
+        ("exact.tsv", "cats\t0\nhamsters-\t4\nкотами\t1\n"),
+        ("lower.tsv", "hamsters\t4\nкотиками\t1\n"),
+        ("external.tsv", "hamsterlike\t4\n"),
+        ("entities.tsv", "0Open AI\t2\n1open ai\t2\n"),
+        ("rules.tsv", &format!("0ies\t{rule}\n")),
+    ] {
+        write_file(&writer.directory().join(name), rows.as_bytes()).unwrap();
+    }
+    writer.compile_and_publish().unwrap();
+    let lexicon = Lexicon::open(&root).unwrap();
+    let files = lexicon.meta().files.iter();
+    let files: Vec<_> = files
+        .map(|(name, file)| format!("{name} {:.16}", file.sha256))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "entities.da 85b06a7af7b70513",
+            "exact.hybrid 8a946feca6b372fd",
+            "external.hybrid 3b12c45083a58ecf",
+            "lower.hybrid 0de5f32bb30736a8",
+            "rules.da 8397913944f7665d",
+            "rules.values 3b8646d2ee1c56d3",
+            "strings.idx f28b50d46076a739",
+            "strings.txt 0e3f67a5403bf79e",
+        ]
+    );
+}
+
 /// A readable generation of an older format is migrated by `compile`: only the
 /// hot tables are rebuilt, every other file is carried over byte for byte, and
 /// the answers do not change.
@@ -1941,4 +2386,138 @@ fn an_older_compiled_generation_migrates_without_touching_its_other_tables() {
     }
     // The migrated generation remains current: compiling again is a no-op.
     assert!(!compile(&legacy_root).unwrap().from_sources);
+}
+
+/// Gives a changed automaton the checksum of its bytes, as whoever writes a
+/// file can; `None` if its footer is refused.
+fn resealed(mut raw: Vec<u8>) -> Option<Vec<u8>> {
+    if !has_footer(&raw) {
+        return None;
+    }
+    let checked = fst::raw::Fst::new(raw.clone()).ok()?.verify();
+    if let Err(fst::Error::Fst(fst::raw::Error::ChecksumMismatch { got, .. })) = checked {
+        raw.truncate(raw.len() - 4);
+        raw.extend(got.to_le_bytes());
+    }
+    Some(raw)
+}
+
+/// What opens is what `fst` reads: the same number of keys, the same largest
+/// value, and no byte that finds the transition of another one.
+#[test]
+fn an_automaton_opens_only_if_fst_reads_all_of_it() {
+    use fst::Streamer as _;
+
+    let mixed = ["", "a", "ab", "ac", "cats", "doges", "dogs", "и", "иж"].map(str::as_bytes);
+    let rows = |last: u8| (0..=last).map(|byte| vec![byte]).collect::<Vec<_>>();
+    for keys in [
+        vec![],
+        vec![b"".to_vec()],
+        mixed.map(<[u8]>::to_vec).to_vec(),
+        rows(31),
+        rows(39),
+        rows(69),
+        rows(u8::MAX),
+    ] {
+        let mut builder = fst::raw::Builder::memory();
+        for (value, key) in (0_u64..).zip(&keys) {
+            builder.insert(key, value * 7_000).unwrap();
+        }
+        let intact = builder.into_inner().unwrap();
+        let read = |raw: Vec<u8>| fst::raw::Fst::new(Bytes::Owned(raw)).unwrap();
+        let largest = 7_000 * (keys.len().max(1) - 1) as u64;
+        assert_eq!(measure(&read(intact.clone())), Some((keys.len(), largest)));
+        for change in 0..2 * (intact.len() - 20) {
+            let index = 16 + change / 2;
+            let mut raw = intact.clone();
+            *raw.get_mut(index).unwrap() ^= if change % 2 == 0 {
+                1 << (index % 8)
+            } else {
+                0xFF
+            };
+            let Some(damaged) = resealed(raw).map(read) else {
+                continue;
+            };
+            let Some(measured) = measure(&damaged) else {
+                continue;
+            };
+            let mut streamed = (0, 0);
+            let mut stream = damaged.stream();
+            while let Some((_, value)) = stream.next() {
+                streamed = (streamed.0 + 1, value.value().max(streamed.1));
+            }
+            assert_eq!(measured, streamed, "byte {index}");
+            let mut pending = vec![damaged.root()];
+            while let Some(node) = pending.pop() {
+                for byte in 0..=u8::MAX {
+                    if let Some(found) = node.find_input(byte) {
+                        assert_eq!(node.transition(found).inp, byte, "byte {index}");
+                    }
+                }
+                let targets = node.transitions().filter(|target| target.addr != 0);
+                pending.extend(targets.map(|target| damaged.node(target.addr)));
+            }
+        }
+    }
+}
+
+/// The number of keys in the footer is a claim: a key above it would answer
+/// although no count, list or audit shows it.
+#[test]
+fn an_automaton_with_an_uncounted_key_is_refused() {
+    use super::codec::Codec;
+
+    let mut builder = fst::raw::Builder::memory();
+    for key in ["cat\0\u{1}x", "dog\0\u{1}y"] {
+        builder.insert(key, 0).unwrap();
+    }
+    let mut raw = builder.into_inner().unwrap();
+    let count_at = raw.len() - 20;
+    *raw.get_mut(count_at).unwrap() = 1;
+    let raw = resealed(raw).unwrap();
+    for codec in [Codec::Inline, Codec::Map] {
+        let error = open_encoded(Path::new("hidden"), codec, Bytes::Owned(raw.clone()))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("has 2 keys and declares 1"));
+    }
+}
+
+/// The CRC and the manifest digest are computed by whoever wrote the file, so
+/// neither may let a malformed automaton reach a lookup.
+#[test]
+fn a_damaged_automaton_with_a_valid_checksum_is_an_error_not_a_panic() {
+    use super::codec::Codec;
+
+    let keys = ["cat\0\u{1}x", "dog\0\u{1}y", "dox\0\u{2}zz"];
+    let mut builder = fst::raw::Builder::memory();
+    for (value, key) in (0_u64..).zip(keys) {
+        builder.insert(key, value * 300).unwrap();
+    }
+    let intact = builder.into_inner().unwrap();
+    let checksum_at = intact.len() - 4;
+    let mut refused = 0;
+    for index in 16..checksum_at {
+        for flipped in 1..=u8::MAX {
+            let mut raw = intact.clone();
+            *raw.get_mut(index).unwrap() ^= flipped;
+            let Some(raw) = resealed(raw) else {
+                continue;
+            };
+            for codec in [Codec::Inline, Codec::Map] {
+                match open_encoded(Path::new("damaged"), codec, Bytes::Owned(raw.clone())) {
+                    Ok(table) => {
+                        for key in ["", "c", "cat", "dog", "dox", "doxy"].iter().chain(&keys) {
+                            let _ = table.get(key);
+                        }
+                    }
+                    Err(error) => {
+                        assert!(matches!(error, Error::Invalid { .. }), "{index}: {error}");
+                        refused += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused > 0);
 }

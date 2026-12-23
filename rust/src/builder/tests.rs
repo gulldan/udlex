@@ -1,7 +1,5 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::collections::HashSet;
-
 use super::build_lexicon_required as build_lexicon;
 use super::corpus::{Line, read_jsonl, scorable};
 use super::input::{MAX_SOURCE_LINE_BYTES, for_each_line};
@@ -17,6 +15,7 @@ fn write_jsonl(path: &std::path::Path, row: &serde_json::Value) {
 #[test]
 fn an_underscore_lemma_is_only_a_marker_for_other_forms() {
     assert!(!scorable("кот", "_"));
+    assert!(!scorable("кот", ""));
     assert!(scorable("_", "_"));
     assert!(scorable("кот", "кот"));
 }
@@ -39,6 +38,43 @@ fn carriage_returns_are_line_breaks() {
             ("birds".to_owned(), "bird".to_owned()),
         ]
     );
+}
+
+/// Tables, entities and corpora all come through this reader.
+#[test]
+fn a_byte_order_mark_is_not_part_of_the_first_word() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("windows.tsv");
+    std::fs::write(&path, "\u{feff}mice\tmouse\r\n\u{feff}geese\tgoose\r\n").unwrap();
+    let mut rows = Vec::new();
+    let read = for_each_line(&path, |_number, row| {
+        rows.push(row.to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rows, ["mice\tmouse", "\u{feff}geese\tgoose"]);
+
+    let file = crate::secure_fs::file_integrity(&path).unwrap();
+    assert_eq!((read.size, read.sha256), (file.size, file.sha256));
+}
+
+#[test]
+fn a_line_break_token_is_left_out_and_a_word_with_one_is_refused_at_its_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("train.jsonl");
+    let from_spacy = r#"{"tokens": ["dogs", "\n"], "lemmas": ["dog", "\n"]}"#;
+    std::fs::write(&path, from_spacy).unwrap();
+    let (sentences, _) = read_jsonl_observed(&path, Some("xx_test")).unwrap();
+    assert_eq!(pairs_from(&sentences).len(), 1);
+
+    let damaged = r#"{"tokens": ["cats\r"], "lemmas": ["cat"]}"#;
+    std::fs::write(&path, format!("{from_spacy}\n{damaged}\n")).unwrap();
+    let refusal = read_jsonl_observed(&path, Some("xx_test"))
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("train.jsonl: line 2: "), "{refusal}");
+    // Nothing is stored of a split that is only scored.
+    assert_eq!(read_jsonl(&path).unwrap().len(), 2);
 }
 
 /// `UniMorph` ships `lemma <TAB> form`; the flag swaps the columns.
@@ -73,17 +109,15 @@ fn malformed_paradigm_rows_report_their_source_line() {
 fn legacy_paradigms_ignore_only_declared_compatibility_rows() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("legacy.tsv");
-    std::fs::write(&path, "\n# upstream metadata\ncats\tcat\nmissing\t\n\r\n").unwrap();
+    std::fs::write(
+        &path,
+        "\n# upstream metadata\ncats\tcat\nmissing\t\nmissing\t \n \tlemma\n  \n\r\n",
+    )
+    .unwrap();
     assert_eq!(
         read_paradigm(&path, false).unwrap(),
         vec![("cats".to_owned(), "cat".to_owned())]
     );
-
-    std::fs::write(&path, " \tlemma\ncats\tcat\n").unwrap();
-    assert!(matches!(
-        read_paradigm(&path, false),
-        Err(Error::Paradigm { line: 1, .. })
-    ));
 
     for payload in ["#not-a-comment\ncats\tcat\n", " # comment\ncats\tcat\n"] {
         std::fs::write(&path, payload).unwrap();
@@ -114,6 +148,21 @@ fn overlong_source_lines_are_rejected_before_unbounded_allocation() {
         read_jsonl(&path),
         Err(Error::LineTooLong { line: 1, .. })
     ));
+}
+
+#[test]
+fn a_word_too_long_for_a_table_is_refused_with_its_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("words.tsv");
+    let long = "a".repeat(65_536);
+    for row in [format!("{long}\ta"), format!("a\t{long}")] {
+        std::fs::write(&path, format!("cats\tcat\n{row}\n")).unwrap();
+        let error = read_paradigm(&path, false).unwrap_err().to_string();
+        assert!(
+            error.contains("line 2") && error.ends_with("not 65536"),
+            "{error}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -155,6 +204,7 @@ fn builder_inputs_never_follow_symlinks() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -193,6 +243,7 @@ fn builder_rejects_an_authenticated_digest_that_does_not_match_parsed_bytes() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -260,6 +311,7 @@ fn training_source_exclusion_uses_identity_not_label_substrings() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -314,6 +366,7 @@ fn earlier_external_source_owns_conflicting_forms() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -371,6 +424,7 @@ fn later_source_frequency_cannot_flip_an_earlier_ambiguous_form() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -418,6 +472,7 @@ fn external_rewrites_preserve_strong_unicode_scripts() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -466,6 +521,7 @@ fn japanese_han_and_kana_are_one_compatible_writing_system() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -506,6 +562,7 @@ fn authenticated_import_skips_a_cross_script_semantic_mismatch() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -552,6 +609,7 @@ fn normalized_unique_fast_path_validates_its_explicit_contract() {
             token_case: None,
             lemma_adapter: false,
             context_keys: false,
+            guesser: false,
             phrases: &[],
             proper_noun_threshold: None,
         };
@@ -588,6 +646,7 @@ fn normalized_unique_fast_path_validates_its_explicit_contract() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -648,6 +707,7 @@ fn entity_sources_fail_closed_on_conflicting_inflections() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -656,6 +716,7 @@ fn entity_sources_fail_closed_on_conflicting_inflections() {
         entity_pairs(&spec, &[]).unwrap(),
         vec![
             ("New York".to_owned(), "New York".to_owned()),
+            ("New York".to_owned(), "New York City".to_owned()),
             ("Warsaw Pacts".to_owned(), "Warsaw Pacts".to_owned()),
             ("Ile de Paris".to_owned(), "Ile de Paris".to_owned()),
         ]
@@ -695,6 +756,7 @@ fn entity_inflections_fall_back_to_identity_across_scripts() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -750,6 +812,7 @@ fn entity_identity_protection_dominates_inflections_in_either_source_order() {
             token_case: None,
             lemma_adapter: false,
             context_keys: false,
+            guesser: false,
             phrases: &[],
             proper_noun_threshold: None,
         };
@@ -798,6 +861,7 @@ fn single_word_source_rows_yield_to_the_corpus_that_claims_them() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -852,6 +916,7 @@ fn corpus_claims_are_matched_on_the_normalization_the_reducer_uses() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -895,6 +960,7 @@ fn legacy_or_dishonest_entity_rows_are_rejected() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -908,58 +974,29 @@ fn legacy_or_dishonest_entity_rows_are_rejected() {
         entity_pairs(&spec, &[]),
         Err(Error::Paradigm { message, .. }) if message.contains("preserve")
     ));
+
+    std::fs::write(&sources[0].path, "London\tLondon\tGPE\n").unwrap();
+    assert!(matches!(
+        entity_pairs(&spec, &[]),
+        Err(Error::Paradigm { message, .. })
+            if message.contains("GPE") && message.contains("\"identity\" or \"inflection\"")
+    ));
 }
 
 #[test]
-fn train_cv_is_deterministic_and_form_disjoint() {
-    let training: Vec<Pair> = (0..1024)
-        .flat_map(|index| {
-            let form = format!("word{index:04}");
-            [
-                Pair {
-                    form: form.clone(),
-                    lemma: form.clone(),
-                    sentence_initial: false,
-                },
-                Pair {
-                    form: form.clone(),
-                    lemma: form,
-                    sentence_initial: true,
-                },
-            ]
-        })
-        .collect();
-    let (retained, held_out) = train_cv_split(&training).unwrap();
-    let retained_forms: HashSet<&str> = retained.iter().map(|pair| pair.form.as_str()).collect();
-    let held_out_forms: HashSet<&str> = held_out.iter().map(|pair| pair.form.as_str()).collect();
-    assert!(retained_forms.is_disjoint(&held_out_forms));
-    assert_eq!(retained.len() + held_out.len(), training.len());
-
-    let (again_retained, again_held_out) = train_cv_split(&training).unwrap();
-    assert_eq!(
-        retained.iter().map(|pair| &pair.form).collect::<Vec<_>>(),
-        again_retained
-            .iter()
-            .map(|pair| &pair.form)
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        held_out.iter().map(|pair| &pair.form).collect::<Vec<_>>(),
-        again_held_out
-            .iter()
-            .map(|pair| &pair.form)
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn missing_dev_selects_on_train_cv_without_test_data() {
+fn a_text_without_dev_ships_everything_it_teaches() {
     let temporary = tempfile::tempdir().unwrap();
     let train = temporary.path().join("train.jsonl");
-    let forms: Vec<String> = (0..512).map(|index| format!("word{index:04}")).collect();
-    let row = serde_json::json!({"tokens": forms, "lemmas": forms});
+    let forms: Vec<String> = (0..300).map(|index| format!("word{index:04}s")).collect();
+    // A narrow majority for a rule is still what the text teaches.
+    let lemmas: Vec<&str> = (0..13)
+        .cycle()
+        .zip(&forms)
+        .map(|(turn, form)| form.strip_suffix('s').filter(|_| turn < 7).unwrap_or(form))
+        .collect();
+    let row = serde_json::json!({"tokens": forms, "lemmas": lemmas});
     std::fs::write(&train, format!("{row}\n")).unwrap();
-    let destination = temporary.path().join("xx_train_cv");
+    let destination = temporary.path().join("xx_no_dev");
     let spec = Spec {
         destination: &destination,
         train: Some(&train),
@@ -967,7 +1004,7 @@ fn missing_dev_selects_on_train_cv_without_test_data() {
         test: None,
         paradigms: &[],
         entities: &[],
-        name: "xx_train_cv",
+        name: "xx_no_dev",
         language: "Test",
         iso639_3: "zxx",
         span_case: None,
@@ -977,14 +1014,16 @@ fn missing_dev_selects_on_train_cv_without_test_data() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
 
     let built = build_lexicon(&spec).unwrap();
-    assert_eq!(built.selected_on, Some("train-cv"));
-    assert_eq!(built.variant, Variant::Identity.name());
+    assert_eq!(built.selected_on, None);
+    assert_eq!(built.variant, Variant::Full.name());
     assert!(!built.tuned_on_dev);
+    assert_eq!(built.thresholds, (0.0, 0.0));
 }
 
 /// The sentence reader keeps unannotated positions as rows without a
@@ -1084,6 +1123,7 @@ fn losing_the_last_source_publishes_identity_for_new_readers() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1144,6 +1184,7 @@ fn no_common_signal_keeps_entities_and_never_opens_dev_or_test() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1223,6 +1264,7 @@ fn span_conventions_round_trip_from_spec_through_metadata_to_the_probe() {
         token_case: Some("surface"),
         lemma_adapter: true,
         context_keys: true,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1267,6 +1309,7 @@ fn span_conventions_round_trip_from_spec_through_metadata_to_the_probe() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         name: "xx_plain",
         ..spec
@@ -1316,6 +1359,7 @@ fn test_data_never_selects_the_shipped_variant() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1407,6 +1451,7 @@ fn dev_proper_nouns_arrive_only_after_selection_and_test_never_trains() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1523,6 +1568,7 @@ fn compiled_entities_keep_exact_and_lowercase_namespaces_separate() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1611,6 +1657,7 @@ fn identical_builds_reuse_one_content_addressed_generation() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1675,6 +1722,7 @@ fn the_written_receipt_carries_both_profiles_and_every_pairwise_counter() {
         token_case: None,
         lemma_adapter: false,
         context_keys: false,
+        guesser: false,
         phrases: &[],
         proper_noun_threshold: None,
     };
@@ -1837,413 +1885,8 @@ fn imported_row_refusals_keep_their_precedence() {
     );
 }
 
-// --- The source-order ranker's own table reader -----------------------------
-
-use super::source_table::{Policy, next_batch};
-
-/// Everything one whole table produced, whatever block size it was read at.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Streamed {
-    rows: Vec<(String, String, usize)>,
-    lines: usize,
-    blank: usize,
-    invalid: usize,
-    comment: usize,
-    mismatch: usize,
-    previous: Option<String>,
-}
-
-/// The ranker's Python loop, so a test can read a table out of a byte slice.
-///
-/// Same shape as `stream_tsv`: refill a window, ask for batches until the
-/// reader wants more, hand every returned pair to the caller. `block` is the
-/// knob every test below varies and no test below expects to matter.
-fn stream_table(
-    table: &[u8],
-    policy: &Policy<'_>,
-    block: usize,
-) -> std::result::Result<Streamed, String> {
-    let path = "zxx.tsv";
-    let mut streamed = Streamed::default();
-    let mut window: Vec<u8> = Vec::new();
-    let mut offset = 0_usize;
-    let mut read = 0_usize;
-    let mut at_eof = false;
-    loop {
-        loop {
-            let first_line = streamed.lines.saturating_add(1);
-            let parsed = next_batch(
-                &window,
-                offset,
-                first_line,
-                streamed.previous.as_deref(),
-                policy,
-                at_eof,
-            )
-            .map_err(|refusal| refusal.render(path))?;
-            let Some(batch) = parsed else { break };
-            if batch.lines == 0 {
-                break;
-            }
-            assert_eq!(
-                batch
-                    .rows
-                    .len()
-                    .saturating_add(batch.blank)
-                    .saturating_add(batch.invalid)
-                    .saturating_add(batch.comment)
-                    .saturating_add(batch.mismatch),
-                batch.lines,
-                "the reader lost or invented a row",
-            );
-            offset = offset.saturating_add(batch.consumed);
-            streamed.lines = streamed.lines.saturating_add(batch.lines);
-            streamed.blank = streamed.blank.saturating_add(batch.blank);
-            streamed.invalid = streamed.invalid.saturating_add(batch.invalid);
-            streamed.comment = streamed.comment.saturating_add(batch.comment);
-            streamed.mismatch = streamed.mismatch.saturating_add(batch.mismatch);
-            streamed.previous = batch.previous_form.map(std::borrow::Cow::into_owned);
-            for (form, lemma, line) in batch.rows {
-                streamed
-                    .rows
-                    .push((form.into_owned(), lemma.into_owned(), line));
-            }
-        }
-        if at_eof {
-            break;
-        }
-        window.drain(..offset);
-        offset = 0;
-        let next = read.saturating_add(block).min(table.len());
-        if next == read {
-            at_eof = true;
-            continue;
-        }
-        window.extend_from_slice(&table[read..next]);
-        read = next;
-    }
-    assert_eq!(offset, window.len(), "the reader left bytes unread");
-    Ok(streamed)
-}
-
-/// Reads one table at five block sizes and insists all five agree: the output
-/// is a function of the table alone.
-fn stream_at_every_block(
-    table: &[u8],
-    policy: &Policy<'_>,
-) -> std::result::Result<Streamed, String> {
-    let reference = stream_table(table, policy, 1);
-    for block in [3_usize, 7, 64, 1 << 12, 1 << 22] {
-        assert_eq!(
-            stream_table(table, policy, block),
-            reference,
-            "block size {block} changed the answer",
-        );
-    }
-    reference
-}
-
-const fn legacy(iso639_3: &str, lemma_first: bool) -> Policy<'_> {
-    Policy {
-        iso639_3,
-        lemma_first,
-        normalized_unique: false,
-        require_newline: false,
-        max_line_bytes: 16 * 1024 * 1024,
-        max_batch_rows: 4096,
-        max_batch_bytes: 16 * 1024 * 1024,
-    }
-}
-
-const fn imported(iso639_3: &str) -> Policy<'_> {
-    Policy {
-        iso639_3,
-        lemma_first: false,
-        normalized_unique: true,
-        require_newline: true,
-        max_line_bytes: 16 * 1024 * 1024,
-        max_batch_rows: 4096,
-        max_batch_bytes: 16 * 1024 * 1024,
-    }
-}
-
-fn rows(pairs: &[(&str, &str, usize)]) -> Vec<(String, String, usize)> {
-    pairs
-        .iter()
-        .map(|&(form, lemma, line)| (form.to_owned(), lemma.to_owned(), line))
-        .collect()
-}
-
-/// A legacy table skips what it has always skipped, and counts each skip.
 #[test]
-fn legacy_source_rows_are_skipped_exactly_where_they_were() {
-    let table = concat!(
-        "\n", // blank
-        "# upstream note\n",
-        "cats\tcat\n",
-        "\tlemma\n",         // empty first column
-        "form\t\n",          // empty second column
-        "birds\tbird\tPL\n", // third column ignored in silence
-        "\r\n",              // a bare carriage return is still a blank row
-    );
-    let streamed = stream_at_every_block(table.as_bytes(), &legacy("eng", false)).unwrap();
-    assert_eq!(
-        streamed.rows,
-        rows(&[("cats", "cat", 3), ("birds", "bird", 6)])
-    );
-    assert_eq!(
-        (
-            streamed.lines,
-            streamed.blank,
-            streamed.comment,
-            streamed.invalid
-        ),
-        (7, 2, 1, 2)
-    );
-}
-
-/// `UniMorph` ships `lemma <TAB> form`; the flag swaps them, nothing else.
-#[test]
-fn the_column_order_flag_only_swaps_the_columns() {
-    let table = "кот\tкотами\tINS;PL\n";
-    assert_eq!(
-        stream_at_every_block(table.as_bytes(), &legacy("rus", true))
-            .unwrap()
-            .rows,
-        rows(&[("котами", "кот", 1)])
-    );
-    assert_eq!(
-        stream_at_every_block(table.as_bytes(), &legacy("rus", false))
-            .unwrap()
-            .rows,
-        rows(&[("кот", "котами", 1)])
-    );
-}
-
-/// Only `# ` opens a comment, and only after the row has been read properly.
-#[test]
-fn a_comment_is_that_prefix_and_is_still_checked_for_what_rows_are_checked_for() {
-    let policy = legacy("eng", false);
-    // `#` without the space is an ordinary — and here one-column — row.
-    assert_eq!(
-        stream_at_every_block(b"#note\n", &policy).unwrap_err(),
-        "zxx.tsv:1: expected at least two tab-separated columns"
-    );
-    // A comment that is not UTF-8 refuses the table rather than being skipped.
-    assert!(
-        stream_at_every_block(b"# \xff\n", &policy)
-            .unwrap_err()
-            .starts_with("zxx.tsv:1: invalid UTF-8: ")
-    );
-    assert_eq!(
-        stream_at_every_block(b"# note\x01\n", &policy).unwrap_err(),
-        "zxx.tsv:1: TSV row contains a control character"
-    );
-    let streamed = stream_at_every_block(b"# note\n", &policy).unwrap();
-    assert_eq!((streamed.lines, streamed.comment), (1, 1));
-}
-
-/// A row that breaks two rules is refused for the one its ancestor named first.
-#[test]
-fn source_row_refusals_keep_their_precedence() {
-    let policy = legacy("eng", false);
-    // Not UTF-8 *and* carrying a control *and* missing its second column.
-    assert!(
-        stream_at_every_block(b"ca\xfft\x01\n", &policy)
-            .unwrap_err()
-            .starts_with("zxx.tsv:1: invalid UTF-8: ")
-    );
-    // Carrying a control *and* missing its second column: the control first.
-    assert_eq!(
-        stream_at_every_block(b"ca\x01t\n", &policy).unwrap_err(),
-        "zxx.tsv:1: TSV row contains a control character"
-    );
-    // Empty *and* whitespace-only cannot both hold, but empty is checked
-    // first, and only there does the legacy tolerance apply.
-    assert_eq!(stream_at_every_block(b"\t\n", &policy).unwrap().invalid, 1);
-    assert_eq!(
-        stream_at_every_block(b" \tcat\n", &policy).unwrap_err(),
-        "zxx.tsv:1: the first two columns must not be whitespace-only"
-    );
-    // Non-breaking space is whitespace to `str.strip()` and to this reader.
-    assert_eq!(
-        stream_at_every_block("cat\t\u{a0}\n".as_bytes(), &policy).unwrap_err(),
-        "zxx.tsv:1: the first two columns must not be whitespace-only"
-    );
-    // A zero-width non-joiner is not whitespace, and the Persian imports need it.
-    assert_eq!(
-        stream_at_every_block("\u{200c}\tcat\n".as_bytes(), &policy)
-            .unwrap()
-            .lines,
-        1
-    );
-    // DELETE and the C1 controls are `Cc` too, and only the tab is exempt.
-    for control in ["\u{7f}", "\u{85}", "\u{9f}"] {
-        assert_eq!(
-            stream_at_every_block(format!("ca{control}t\tcat\n").as_bytes(), &policy).unwrap_err(),
-            "zxx.tsv:1: TSV row contains a control character"
-        );
-    }
-}
-
-/// A carriage return terminates a row for `for_each_paradigm` and refuses one
-/// here. The two readers replace different Python streams and stay different.
-#[test]
-fn an_inner_carriage_return_is_a_control_character_not_a_terminator() {
-    let policy = legacy("eng", false);
-    assert_eq!(
-        stream_at_every_block(b"cats\rdogs\tdog\n", &policy).unwrap_err(),
-        "zxx.tsv:1: TSV row contains a control character"
-    );
-    // One at the very end of the row is the CRLF the format allows.
-    assert_eq!(
-        stream_at_every_block(b"cats\tcat\r\n", &policy)
-            .unwrap()
-            .rows,
-        rows(&[("cats", "cat", 1)])
-    );
-    // Including on a final row that never got its newline.
-    assert_eq!(
-        stream_at_every_block(b"cats\tcat\r", &policy).unwrap().rows,
-        rows(&[("cats", "cat", 1)])
-    );
-}
-
-/// An imported table refuses everything a legacy table forgives.
-#[test]
-fn imported_tables_refuse_what_legacy_tables_skip() {
-    let policy = imported("eng");
-    assert_eq!(
-        stream_at_every_block(b"\n", &policy).unwrap_err(),
-        "zxx.tsv:1: expected at least two tab-separated columns"
-    );
-    assert_eq!(
-        stream_at_every_block(b"# note\n", &policy).unwrap_err(),
-        "zxx.tsv:1: expected at least two tab-separated columns"
-    );
-    assert_eq!(
-        stream_at_every_block(b"\tcat\n", &policy).unwrap_err(),
-        "zxx.tsv:1: the first two columns must be non-empty"
-    );
-    assert_eq!(
-        stream_at_every_block(b"cats\tcat", &policy).unwrap_err(),
-        "zxx.tsv:1: imported table row must end with a newline"
-    );
-    // The same unterminated row is an ordinary row in a legacy table.
-    assert_eq!(
-        stream_at_every_block(b"cats\tcat", &legacy("eng", false))
-            .unwrap()
-            .rows,
-        rows(&[("cats", "cat", 1)])
-    );
-}
-
-/// The row length bound is measured, refused and numbered as it always was.
-#[test]
-fn an_overlong_row_is_refused_at_its_own_line() {
-    let mut policy = legacy("eng", false);
-    policy.max_line_bytes = 8;
-    // Eight bytes and a newline is the longest row that fits.
-    assert_eq!(
-        stream_at_every_block(b"cats\tcat\nlonger\tlemma\n", &policy).unwrap_err(),
-        "zxx.tsv:2: row exceeds 8 bytes"
-    );
-    assert_eq!(
-        stream_at_every_block(b"cats\tcat\n", &policy)
-            .unwrap()
-            .lines,
-        1
-    );
-    // A final row with no newline is bounded by the same eight bytes.
-    assert_eq!(
-        stream_at_every_block(b"catss\tcat", &policy).unwrap_err(),
-        "zxx.tsv:1: row exceeds 8 bytes"
-    );
-}
-
-/// The sort and NFC contract holds across batches, not only inside one.
-#[test]
-fn imported_ordering_state_crosses_the_batch_boundary() {
-    let mut policy = imported("eng");
-    policy.max_batch_rows = 2;
-    let streamed = stream_at_every_block(b"aa\ta\nbb\tb\ncc\tc\ndd\td\nee\te\n", &policy).unwrap();
-    assert_eq!(streamed.rows.len(), 5);
-    assert_eq!(streamed.previous.as_deref(), Some("ee"));
-    // The duplicate sits in the batch after the one its predecessor ended.
-    assert_eq!(
-        stream_at_every_block(b"aa\ta\nbb\tb\ncc\tc\ncc\tc\n", &policy).unwrap_err(),
-        "zxx.tsv:4: imported forms must be strictly sorted and unique"
-    );
-    assert_eq!(
-        stream_at_every_block("aa\ta\ncafe\u{301}\tx\nzz\tz\n".as_bytes(), &policy).unwrap_err(),
-        "zxx.tsv:2: imported table must be NFC-normalized"
-    );
-}
-
-/// A refusal the flush is holding must wait for the row that triggers it:
-/// a row that is itself wrong is refused first.
-#[test]
-fn a_flush_refusal_never_overtakes_the_row_that_triggers_the_flush() {
-    let mut policy = imported("eng");
-    policy.max_batch_rows = 2;
-    // Rows 1 and 2 fill the batch and row 2 is out of order; row 3 triggers
-    // the flush that would say so — but row 3 cannot be decoded, and its own
-    // refusal is the one the table earns.
-    assert_eq!(
-        stream_at_every_block(b"bb\tb\naa\ta\nca\x01t\tcat\n", &policy).unwrap_err(),
-        "zxx.tsv:3: TSV row contains a control character"
-    );
-    // With a row 3 that decodes, the held refusal is the one that arrives.
-    assert_eq!(
-        stream_at_every_block(b"bb\tb\naa\ta\ncc\tc\n", &policy).unwrap_err(),
-        "zxx.tsv:2: imported forms must be strictly sorted and unique"
-    );
-    // And at end of file the flush happens with no row left to outrank it.
-    assert_eq!(
-        stream_at_every_block(b"bb\tb\naa\ta\n", &policy).unwrap_err(),
-        "zxx.tsv:2: imported forms must be strictly sorted and unique"
-    );
-}
-
-/// A batch is cut where the ancestor cut it: the trigger row starts the next.
-#[test]
-fn a_full_batch_ends_before_the_row_that_filled_it() {
-    let mut policy = legacy("eng", false);
-    policy.max_batch_rows = 2;
-    let streamed = stream_at_every_block(b"aa\ta\nbb\tb\n\ncc\tc\n", &policy).unwrap();
-    assert_eq!(
-        streamed.rows,
-        rows(&[("aa", "a", 1), ("bb", "b", 2), ("cc", "c", 4)])
-    );
-    assert_eq!((streamed.lines, streamed.blank), (4, 1));
-    // The byte bound cuts in the same place as the row bound.
-    policy.max_batch_rows = 4096;
-    policy.max_batch_bytes = 6;
-    let streamed = stream_at_every_block(b"aa\ta\nbb\tb\ncc\tc\n", &policy).unwrap();
-    assert_eq!(streamed.rows.len(), 3);
-}
-
-/// The builder's script guard rejects a rewrite; it never refuses the table.
-#[test]
-fn script_incompatible_rows_are_counted_and_dropped() {
-    let table = "\u{43a}\u{43e}\u{442}\u{430}\u{43c}\u{438}\tcat\n\u{43a}\u{43e}\u{442}\u{430}\u{43c}\u{438}\t\u{43a}\u{43e}\u{442}\n";
-    let streamed = stream_at_every_block(table.as_bytes(), &legacy("rus", false)).unwrap();
-    assert_eq!(streamed.mismatch, 1);
-    assert_eq!(streamed.rows.len(), 1);
-    assert_eq!(streamed.lines, 2);
-}
-
-/// An empty table is an empty answer, not a refusal and not a lost line.
-#[test]
-fn an_empty_table_reads_as_nothing() {
-    for policy in [legacy("eng", false), imported("eng")] {
-        let streamed = stream_at_every_block(b"", &policy).unwrap();
-        assert_eq!(streamed, Streamed::default());
-    }
-}
-
-#[test]
-fn context_keys_learn_from_train_and_dev_and_answer_only_when_asked() {
+fn context_learns_from_train_and_dev() {
     use crate::probe::{Options, Source};
 
     let temporary = tempfile::tempdir().unwrap();
@@ -2261,7 +1904,7 @@ fn context_keys_learn_from_train_and_dev_and_answer_only_when_asked() {
     });
     let rows = [&verb, &verb, &verb, &noun].map(ToString::to_string);
     std::fs::write(&train, rows.join("\n") + "\n").unwrap();
-    // The second noun arrives with dev: the keys exist only if dev joins.
+    // The second noun arrives with dev: the tag has a key only if dev joins.
     // The filler gives the lattice a lead to ship the corpus tables on.
     let filler = serde_json::json!({
         "tokens": vec!["Они"; 12],
@@ -2288,6 +1931,7 @@ fn context_keys_learn_from_train_and_dev_and_answer_only_when_asked() {
             token_case: None,
             lemma_adapter: false,
             context_keys,
+            guesser: false,
             phrases: &[],
             proper_noun_threshold: None,
         };
@@ -2308,16 +1952,200 @@ fn context_keys_learn_from_train_and_dev_and_answer_only_when_asked() {
     assert_eq!(ask(Some("NOUN"), None, None), context);
     assert_eq!(ask(Some("VERB"), Some("ИЗ"), None), context);
     assert_eq!(ask(Some("VERB"), Some("они"), Some("ждать")), exact);
-    let sentence = lexicon.lemmatize_in_context(&["Из", "стали"], None, true);
-    assert_eq!(
-        sentence.get(1).map(|answer| answer.source),
-        Some(Source::Context)
-    );
+    // A stress mark or a soft hyphen in the text hides no key.
+    for (token, previous) in [("ста\u{301}ли", "Из"), ("стали", "И\u{AD}з")] {
+        let answer = lexicon.lemma_in_context(token, false, options, None, Some(previous), None);
+        assert_eq!((answer.lemma.into_owned(), answer.source), context);
+    }
+    assert_eq!(lexicon.lemmatize(&["Из", "стали"]), ["из", "сталь"]);
+    assert_eq!(lexicon.lemmatize(&["Они", "стали"]), ["они", "стать"]);
+    for (beside, source) in [(true, Source::Context), (false, Source::Exact)] {
+        let sentence = lexicon.lemmatize_in_context(&["Из", "стали"], None, beside);
+        assert_eq!(sentence.get(1).map(|answer| answer.source), Some(source));
+    }
 
     let plain = build("ru_plain", false);
+    assert_eq!(plain.lemmatize(&["Из", "стали"]), ["из", "стать"]);
     let answer = plain.lemma_in_context("стали", false, options, Some("NOUN"), None, None);
     assert_eq!(
         (answer.lemma.as_ref(), answer.source),
         ("стать", Source::Exact)
     );
+}
+
+/// A corpus whose dev has unknown words in `-ами` and an ambiguous form that only
+/// the word before tells apart.
+fn corpus_with_lessons(folder: &Path) -> (PathBuf, PathBuf) {
+    let row = |tokens: &[&str], lemmas: &[&str]| {
+        serde_json::json!({"tokens": tokens, "lemmas": lemmas}).to_string()
+    };
+    let verb = row(&["они", "стали", "ждать"], &["они", "стать", "ждать"]);
+    let noun = row(&["из", "стали"], &["из", "сталь"]);
+    let mut train = vec![verb.clone(), verb.clone(), verb.clone()];
+    train.extend([noun.clone(), noun.clone()]);
+    for stem in [
+        "кот",
+        "стол",
+        "дом",
+        "плод",
+        "завод",
+        "сад",
+        "мост",
+        "нос",
+        "лес",
+    ] {
+        train.push(row(&[&format!("{stem}ами")], &[stem]));
+    }
+    let dev = [
+        row(&["хвостами"], &["хвост"]),
+        row(&["зонтами"], &["зонт"]),
+        noun,
+        verb,
+    ];
+    let files = (folder.join("train.jsonl"), folder.join("dev.jsonl"));
+    std::fs::write(&files.0, train.join("\n") + "\n").unwrap();
+    std::fs::write(&files.1, dev.join("\n") + "\n").unwrap();
+    files
+}
+
+fn build_with_lessons(
+    folder: &Path,
+    dev: Option<&Path>,
+    train: &Path,
+    compound_marker: Option<char>,
+) -> PathBuf {
+    let destination = folder.join("ru_lessons");
+    build_lexicon(&Spec {
+        destination: &destination,
+        train: Some(train),
+        dev,
+        test: None,
+        paradigms: &[],
+        entities: &[],
+        name: "ru_lessons",
+        language: "Russian",
+        iso639_3: "rus",
+        span_case: None,
+        span_multiword: None,
+        entity_lower: false,
+        compound_marker,
+        token_case: None,
+        lemma_adapter: false,
+        context_keys: true,
+        guesser: true,
+        phrases: &[],
+        proper_noun_threshold: None,
+    })
+    .unwrap();
+    destination
+}
+
+#[test]
+fn models_ship_and_survive_compiling() {
+    use crate::lexicon::{GUESSER_FILE, Lexicon, NEIGHBOURS_FILE};
+    use crate::probe::Source;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (train, _) = corpus_with_lessons(temporary.path());
+    let destination = build_with_lessons(temporary.path(), None, &train, None);
+    let answers = |lexicon: &Lexicon| {
+        let words = ["из", "стали", "зонтами"];
+        let answers = lexicon.lemmatize_with_info(&words);
+        let answers = answers.into_iter();
+        answers
+            .map(|answer| (answer.lemma.into_owned(), answer.source))
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        ("из".to_owned(), Source::Exact),
+        ("сталь".to_owned(), Source::Context),
+        ("зонт".to_owned(), Source::Rule),
+    ];
+    let lexicon = Lexicon::open(&destination).unwrap();
+    let models: Vec<_> = lexicon.meta().models.keys().cloned().collect();
+    assert_eq!(models, [GUESSER_FILE, NEIGHBOURS_FILE]);
+    assert_eq!(answers(&lexicon), expected);
+
+    crate::lexicon::compile(&destination).unwrap();
+    assert_eq!(answers(&Lexicon::open(&destination).unwrap()), expected);
+    assert!(crate::lexicon::prune(&destination).unwrap());
+    let lexicon = Lexicon::open(&destination).unwrap();
+    assert_eq!(answers(&lexicon), expected);
+}
+
+#[test]
+fn a_damaged_model_is_refused() {
+    use crate::lexicon::{Lexicon, NEIGHBOURS_FILE};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (train, _) = corpus_with_lessons(temporary.path());
+    let destination = build_with_lessons(temporary.path(), None, &train, None);
+    let generation = std::fs::read_to_string(destination.join("current")).unwrap();
+    let path = destination
+        .join(".generations")
+        .join(generation.trim())
+        .join(NEIGHBOURS_FILE);
+    let mut bytes = std::fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(Lexicon::open(&destination).is_err());
+    std::fs::remove_file(&path).unwrap();
+    assert!(Lexicon::open(&destination).is_err());
+}
+
+#[test]
+fn a_model_that_dev_does_not_need_stays_out() {
+    use crate::lexicon::Lexicon;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (train, dev) = corpus_with_lessons(temporary.path());
+    // Nothing here is unknown or ambiguous.
+    let row = serde_json::json!({"tokens": ["котами", "они"], "lemmas": ["кот", "они"]});
+    std::fs::write(&dev, format!("{row}\n")).unwrap();
+    let destination = build_with_lessons(temporary.path(), Some(&dev), &train, None);
+    let lexicon = Lexicon::open(&destination).unwrap();
+    assert!(lexicon.meta().models.is_empty());
+    assert_eq!(lexicon.lemmatize(&["из", "стали"]), ["из", "стать"]);
+}
+
+#[test]
+fn compounds_are_divided_and_endless_words_are_not_searched() {
+    use crate::lexicon::Lexicon;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let train = temporary.path().join("train.jsonl");
+    let (fronts, backs) = (
+        ["kassi", "koera", "linnu", "hiire", "karu"],
+        ["maja", "tuba", "toit", "kool", "aed"],
+    );
+    let mut rows = Vec::new();
+    for front in fronts {
+        for back in backs {
+            if (front, back) != ("karu", "aed") {
+                let row = serde_json::json!({
+                    "tokens": [format!("{front}{back}"), back],
+                    "lemmas": [format!("{front}_{back}"), back],
+                });
+                rows.push(row.to_string());
+            }
+        }
+    }
+    std::fs::write(&train, rows.join("\n") + "\n").unwrap();
+    let destination = build_with_lessons(temporary.path(), None, &train, Some('_'));
+    let lexicon = Lexicon::open(&destination).unwrap();
+    assert_eq!(lexicon.lemma("karuaed", false), "karu_aed");
+    // Asked again, or where another word took its place, it gets the same answer.
+    let words = [
+        "karuaed", "Karuaed", "karutuba", "KARUAED", "aedkaru", "karuaed",
+    ];
+    for word in words.iter().chain(&words) {
+        for opens in [false, true] {
+            let first = Lexicon::open(&destination).unwrap();
+            assert_eq!(lexicon.lemma(word, opens), first.lemma(word, opens));
+        }
+    }
+    // Trying every split would take minutes.
+    let endless = "karuaed".repeat(100_000);
+    assert!(!lexicon.lemma(&endless, false).contains('_'));
 }

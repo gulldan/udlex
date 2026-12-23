@@ -1,9 +1,10 @@
 """Fast lemmatisation from a compiled lexicon bundle.
 
 A lexicon answers one question — what is the lemma of this token — with a
-short sequence of memory-mapped table probes and, only for an unknown form, a
-suffix rule. There is no model, no context and no tagger; a loaded lexicon is
-immutable and safe to share across threads.
+short sequence of memory-mapped table probes. Only an unknown form is guessed,
+and only the words beside an ambiguous one choose between its lemmas. There is
+no neural network and no tagger; a loaded lexicon is immutable and safe to share
+across threads.
 
 This is `udlex._udlex`; the package re-exports everything here, so a caller
 writes ``udlex.load`` and never imports this module by name.
@@ -21,16 +22,14 @@ for explicitly recompiling retained sources.
 """
 
 from collections.abc import Sequence
-from typing import Literal, final, overload
+from os import PathLike
+from typing import Literal, TypeAlias, final, overload
 
 from typing_extensions import deprecated
 
 from udlex._provenance import Source as _Source
 
-def _training_annotation_mask(
-    config: str | None, rows: list[tuple[str, str | None]]
-) -> bytes:
-    """Return bounded 0/1 flags using Rust train/dev annotation conventions."""
+_StrPath: TypeAlias = str | PathLike[str]
 
 __version__: str
 """The release number, taken from the crate this was built from."""
@@ -215,17 +214,17 @@ class Lexicon:
 
     def __init__(
         self,
-        path: str,
+        path: _StrPath,
         *,
         use_external: bool = True,
         use_rules: bool = True,
         use_exact: bool = True,
         use_lower: bool = True,
         use_exact_lower: bool = True,
-        use_external_lower: bool = True,
+        use_external_lower: bool | None = None,
         use_entities: bool = False,
         use_entities_lower: bool | None = None,
-        user_bundle: str | None = None,
+        user_bundle: _StrPath | None = None,
         use_user: bool = True,
         protected: bool = False,
         span_case: str | None = None,
@@ -246,7 +245,8 @@ class Lexicon:
             use_exact: Consult exact-case corpus forms.
             use_lower: Consult the corpus lowercase table.
             use_exact_lower: Retry exact corpus vocabulary with a lowercase key.
-            use_external_lower: Retry external vocabulary with a lowercase key.
+            use_external_lower: Retry external vocabulary with a lowercase key;
+                ``None`` follows ``use_external``.
             use_entities: Consult isolated exact-case entity vocabulary.
             use_entities_lower: Retry isolated entities with a lowercase key;
                 ``None`` keeps the generation's measured policy for spans only.
@@ -318,10 +318,6 @@ class Lexicon:
         Returns:
             The lemma, or the token itself when nothing is known about it.
             A lemma spelled like its token is that same string object.
-
-        Raises:
-            OSError: If ``entity=True`` and the bundle's entity table is
-                damaged; that table is verified lazily on first use.
         """
 
     @deprecated("use lemma(..., info=True)")
@@ -355,10 +351,6 @@ class Lexicon:
 
         Returns:
             Whether the vocabulary covers it.
-
-        Raises:
-            OSError: If ``entity=True`` and the bundle's entity table is
-                damaged; see :meth:`Lexicon.lemma`.
         """
 
     @overload
@@ -410,10 +402,12 @@ class Lexicon:
           text between consecutive span tokens, exactly ``end - start - 1``
           items; without it every gap becomes a single space.
 
-        The probe order is fixed: the isolated entity table with the whole span
-        — exact case, then the locale-lowercased key when the lexicon enables
-        it — then the ordinary token chain for a single-word span, and the
-        lexicon's measured multiword convention for a longer one.
+        The probe order is fixed: a user-dictionary override of the whole span,
+        returned as written, then the isolated entity table with it — exact
+        case, then the locale-lowercased key when the lexicon enables it — then
+        the ordinary token chain for a single-word span, and the lexicon's
+        measured multiword convention for a longer one: every released lexicon
+        returns it unchanged.
 
         Prefer this over ``lemma(text, entity=True)`` for a NER mention: that
         call is the narrow entity profile — exact entity table, then the text
@@ -427,7 +421,7 @@ class Lexicon:
             separators: The original text between span tokens; token lists
                 only.
             sentence_initial: Whether the span opens its sentence; consulted
-                only by the single-word fall-through.
+                only when the token chain answers its first word.
             protected: Return the surface without any lookup.
             info: Return a :class:`LemmaInfo` instead of the bare string.
 
@@ -442,8 +436,6 @@ class Lexicon:
                 separator list has the wrong length, or the surface is empty,
                 whitespace only, or opens or closes with whitespace (it is
                 never trimmed silently).
-            OSError: If the bundle's entity table is damaged; see
-                :meth:`Lexicon.lemma`.
         """
 
     @deprecated("use lemma_span(tokens, ..., info=True)")
@@ -489,7 +481,7 @@ class Lexicon:
         entities: Sequence[bool] | None = None,
         info: Literal[False] = False,
         upos: Sequence[str] | None = None,
-        context: bool = False,
+        context: bool | None = None,
     ) -> list[str]: ...
     @overload
     def lemmatize(
@@ -501,7 +493,7 @@ class Lexicon:
         entities: Sequence[bool] | None = None,
         info: Literal[True],
         upos: Sequence[str] | None = None,
-        context: bool = False,
+        context: bool | None = None,
     ) -> list[LemmaInfo]: ...
     def lemmatize(
         self,
@@ -512,7 +504,7 @@ class Lexicon:
         entities: Sequence[bool] | None = None,
         info: bool = False,
         upos: Sequence[str] | None = None,
-        context: bool = False,
+        context: bool | None = None,
     ) -> list[str] | list[LemmaInfo]:
         """Lemmatise a whole sentence.
 
@@ -530,9 +522,12 @@ class Lexicon:
                 skips its token). An exact answer of an ambiguous form gives
                 way to the lemma the lexicon learned for that tag, with
                 ``Source.CONTEXT``.
-            context: Ask the same for the previous and the next word; a
-                ``sentence_initial`` boundary is where the neighbours stop.
-                Neither costs anything unless given.
+            context: Whether the previous and the next word choose between the
+                lemmas of an ambiguous form, with ``Source.CONTEXT``. By default
+                they do where the lexicon has learned it, as the packages from
+                1.1.0 on have; ``False`` gives every token the lemma it has by
+                itself. A ``sentence_initial`` boundary is where the neighbours
+                stop.
 
         Returns:
             One lemma per input token, in the same order. Without a
@@ -543,24 +538,37 @@ class Lexicon:
 
     @overload
     def lemmatize_many(
-        self, sentences: Sequence[Sequence[str]], *, info: Literal[False] = False
+        self,
+        sentences: Sequence[Sequence[str]],
+        *,
+        info: Literal[False] = False,
+        context: bool | None = None,
     ) -> list[list[str]]: ...
     @overload
     def lemmatize_many(
-        self, sentences: Sequence[Sequence[str]], *, info: Literal[True]
+        self,
+        sentences: Sequence[Sequence[str]],
+        *,
+        info: Literal[True],
+        context: bool | None = None,
     ) -> list[list[LemmaInfo]]: ...
     def lemmatize_many(
-        self, sentences: Sequence[Sequence[str]], *, info: bool = False
+        self,
+        sentences: Sequence[Sequence[str]],
+        *,
+        info: bool = False,
+        context: bool | None = None,
     ) -> list[list[str]] | list[list[LemmaInfo]]:
         """Lemmatise many sentences in one call.
 
         Each sentence's first token is sentence-initial; the answers equal one
-        :meth:`lemmatize` call per sentence, but the GIL is released once for
-        the whole batch, so threads scale.
+        :meth:`lemmatize` call per sentence. From 128 tokens on the GIL is
+        released while they are looked up, some 16,000 at a time.
 
         Args:
             sentences: Token lists, one per sentence.
             info: Return :class:`LemmaInfo` rows instead of strings.
+            context: As in :meth:`lemmatize`.
 
         Returns:
             One list of lemmas per sentence, in the same order.
@@ -660,7 +668,7 @@ class Lexicon:
     def base_is_useful(self) -> bool | None:
         """Usefulness verdict of the unchanged base generation."""
 
-def languages(bundle: str) -> list[Language]:
+def languages(bundle: str, own: str | None = None) -> list[Language]:
     """List the languages a bundle can lemmatise, ordered by ISO 639-3 code.
 
     Reads one metadata file per language and opens no lookup table.
@@ -670,6 +678,7 @@ def languages(bundle: str) -> list[Language]:
 
     Args:
         bundle: A bundle directory.
+        own: Read only this code when a wheel of its own is installed.
 
     Returns:
         One entry per language, ordered by code. A manifest-backed V1 bundle
@@ -681,7 +690,7 @@ def languages(bundle: str) -> list[Language]:
     """
 
 def load(
-    bundle: str,
+    bundle: _StrPath,
     language: str,
     *,
     use_external: bool = True,
@@ -689,10 +698,10 @@ def load(
     use_exact: bool = True,
     use_lower: bool = True,
     use_exact_lower: bool = True,
-    use_external_lower: bool = True,
+    use_external_lower: bool | None = None,
     use_entities: bool = False,
     use_entities_lower: bool | None = None,
-    user_bundle: str | None = None,
+    user_bundle: _StrPath | None = None,
     use_user: bool = True,
     protected: bool = False,
     span_case: str | None = None,
@@ -704,14 +713,15 @@ def load(
 
     Args:
         bundle: A bundle directory.
-        language: An ISO 639-3 code such as ``"rus"``, or a treebank name such
-            as ``"ru_taiga"``.
+        language: An ISO 639-3 code such as ``"rus"``, or the name of a lexicon
+            you built.
         use_external: Consult the merged offline dictionary/analyser table.
         use_rules: Guess from suffixes for unknown words.
         use_exact: Consult exact-case corpus forms.
         use_lower: Consult the corpus lowercase table.
         use_exact_lower: Retry exact corpus vocabulary lowercased.
-        use_external_lower: Retry external vocabulary lowercased.
+        use_external_lower: Retry external vocabulary lowercased; ``None``
+            follows ``use_external``.
         use_entities: Consult isolated exact-case entity vocabulary.
         use_entities_lower: Retry isolated entity vocabulary lowercased;
             ``None`` keeps the generation's measured policy for spans only.
@@ -742,8 +752,8 @@ def load(
 def compile_bundle(path: str) -> Compiled:
     """Compile the sorted TSV tables in ``path`` into lookup tables.
 
-    Each table gets its smallest encoding, recorded in the metadata. A
-    directory without sources (pruned or installed) is left untouched.
+    The encoding of each table is recorded in the metadata. A directory
+    without sources (pruned or installed) is left untouched.
 
     Args:
         path: A lexicon directory.
@@ -759,7 +769,10 @@ def compile_bundle(path: str) -> Compiled:
     """
 
 def prune_bundle(path: str) -> bool:
-    """Atomically publish a runtime-only generation, returning whether pruned."""
+    """Publish a generation without sources, delete them in all others.
+
+    Returns whether there were any.
+    """
 
 @final
 class Tables:
@@ -781,7 +794,11 @@ class Tables:
         """Curated named-entity surface forms kept out of common vocabulary."""
 
     def rules(self) -> list[tuple[str, tuple[int, str, int, float]]]:
-        """Case bucket and suffix, to ``(cut, add, case, confidence)``."""
+        """Case bucket and suffix, to ``(cut, add, case, confidence)``.
+
+        Buckets from ``3`` on hold further rules of the same suffix, three buckets
+        to a rank.
+        """
 
     def traffic(self, forms: list[str]) -> tuple[float, float] | None:
         """Share of tokens reaching the ``lower`` and ``external`` probes.
@@ -854,10 +871,12 @@ def choose(
     gold: list[tuple[str, str | None, bool]],
     selected_on: str,
 ) -> tuple[str, int, float, float] | None:
-    """Score the five candidate configurations and return the one that ships.
+    """Score the five candidate configurations and return the one proven best.
 
-    Simplest first; a later candidate must be strictly better, and every
-    winner must beat copying by more than the sample's binomial error.
+    Simplest first; a later candidate must be better by more than the noise
+    between the two or, within it, answer more tokens right without suffix
+    rules. Every winner must beat copying by more than the sample's binomial
+    error.
 
     Args:
         tables: What :func:`build` learned.
@@ -917,7 +936,7 @@ class Outcome:
 
     @property
     def tuned_on_dev(self) -> bool:
-        """Whether a development split, rather than train-only CV, fitted it."""
+        """Whether a development split fitted the gates and chose the variant."""
 
     @property
     def variant(self) -> str:
@@ -925,7 +944,7 @@ class Outcome:
 
     @property
     def selected_on(self) -> str | None:
-        """``dev``, form-disjoint ``train-cv``, or ``None``."""
+        """``dev`` when a dev split chose the variant, else ``None``."""
 
     @property
     def entries(self) -> list[tuple[str, int]]:
@@ -956,24 +975,28 @@ class Outcome:
 
     @property
     def selection(self) -> dict[str, object] | None:
-        """The lattice receipt behind ``variant`` (``meta.json`` ``selection``)."""
+        """What the dev split measured for every candidate, if there was one.
+
+        ``meta.json`` stores it as ``selection`` when that proves ``variant``,
+        else as ``measured``.
+        """
 
     @property
     def observed_inputs(self) -> list[tuple[str, str, int, str]]:
         """Descriptor bytes consumed as ``(role, label, size, sha256)``."""
 
 def build_lexicon(
-    destination: str,
+    destination: _StrPath,
     *,
-    train: str | None,
-    dev: str | None,
-    test: str | None,
-    paradigms: list[tuple[str, str, bool, bool]],
+    train: _StrPath | None,
+    dev: _StrPath | None,
+    test: _StrPath | None,
+    paradigms: Sequence[tuple[str, _StrPath, bool, bool]],
     name: str,
     language: str,
     iso639_3: str,
-    entities: list[tuple[str, str, bool]] = ...,
-    expected_inputs: list[tuple[str, int, str]] = ...,
+    entities: Sequence[tuple[str, _StrPath, bool]] = ...,
+    expected_inputs: Sequence[tuple[_StrPath, int, str]] = ...,
     publish: bool = ...,
     span_case: str | None = ...,
     span_multiword: str | None = ...,
@@ -984,11 +1007,17 @@ def build_lexicon(
     token_case: str | None = ...,
     lemma_adapter: bool = ...,
     context_keys: bool = ...,
+    guesser: bool = ...,
 ) -> Outcome:
     """Build one language's lexicon end to end, from paths rather than data.
 
-    Learns, fits on dev or a form-disjoint train holdout, refits, and seals a
-    compiled immutable generation in ``destination``, with the GIL released.
+    Learns, fits on dev when there is one, refits, and seals a compiled
+    immutable generation in ``destination``, with the GIL released.
+    Without ``dev`` every training word and every table row ships, and suffix rules
+    learned from a table alone answer only with a lemma that a table lists.
+
+    Refuses to publish into a manifest-backed bundle, such as unpacked release
+    archives: the manifest would not match, and the whole bundle would stop loading.
 
     Args:
         destination: Lexicon directory to create and fill.
@@ -1000,11 +1029,14 @@ def build_lexicon(
             ``(label, path, lemma_first, normalized_unique)``, best first,
             already minus the excluded ones. The final flag is true only for
             a manifest-verified NFC-sorted form-unique table.
-        name: The lexicon identifier, normally a treebank code.
+        name: The lexicon identifier, normally a treebank code; also the last
+            component of ``destination``.
         language: Human-readable language name.
         iso639_3: ISO 639-3 code.
         entities: Isolated entity sources as ``(label, path, lemma_first)``;
-            each file uses mandatory ``surface<TAB>lemma<TAB>semantics`` rows.
+            each file uses mandatory ``surface<TAB>lemma<TAB>semantics`` rows,
+            where semantics is ``inflection`` for a form of the name or
+            ``identity`` for a name that stays as written.
         expected_inputs: Manifest-backed ``(path, size, sha256)`` declarations
             checked against the exact descriptors parsed by the builder.
         publish: Whether to switch ``current`` immediately. The bundle pipeline
@@ -1015,13 +1047,18 @@ def build_lexicon(
             ``"compose"`` or ``"head"``); ``None`` keeps the default.
         phrases: Accepted ``(span key, pattern)`` rows; empty writes no table.
         proper_noun_threshold: Accepted capital-bucket threshold; ``None``
-            keeps the tuned value.
+            keeps the one fitted on dev, or 0.
         entity_lower: Whether the entity policy opened the lowercase retry.
         compound_marker: Accepted compound-boundary marker for external lemmas.
         token_case: Accepted token case convention (``"keep"`` or
             ``"surface"``); ``None`` keeps the default.
         lemma_adapter: Whether to respell external lemmas like the train split.
-        context_keys: Whether to file context keys for ``upos=``/``context=``.
+        context_keys: Whether to learn how the tags of ``upos=`` and the
+            neighbouring words choose between the lemmas of an ambiguous form.
+        guesser: Whether to learn a guesser for unknown words, which weighs the
+            suffix rules, the dictionaries and the letters of the word. It and
+            the choice by neighbours ship unless ``dev`` shows them to be of no
+            use.
 
     Returns:
         What was produced. A language without usable common-word training data
@@ -1029,12 +1066,15 @@ def build_lexicon(
         tables.
 
     Raises:
-        OSError: If a split or table cannot be read, or the destination cannot
-            be written.
-        ValueError: If a corpus line is not valid JSON.
+        OSError: If a split or table cannot be read, the destination cannot be
+            written or belongs to a manifest-backed bundle, or no reader would
+            open a lexicon with these names.
+        ValueError: If a corpus line is not valid JSON, or a word in it holds a
+            tab or a line break.
     """
 
 # Native transaction helpers used by ``udlex.user_dictionary``.
+def _user_dictionary_code(root: str, iso639_3: str) -> str: ...
 def _user_dictionary_init(
     root: str,
     iso639_3: str,

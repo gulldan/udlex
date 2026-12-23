@@ -3,7 +3,7 @@
 use super::{Bytes, SEP};
 
 /// Decodes an LEB128 value from a byte slice for format regression tests.
-#[cfg(all(test, feature = "train"))]
+#[cfg(any(kani, all(test, feature = "train")))]
 pub(in crate::lexicon) fn decode_varint(bytes: &[u8]) -> Option<(usize, usize)> {
     let mut value = 0_usize;
     let mut shift = 0_u32;

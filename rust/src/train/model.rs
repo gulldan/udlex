@@ -13,7 +13,9 @@ pub struct Trained {
     pub add: String,
     /// What to do with the capitalisation afterwards.
     pub case: CaseAction,
-    /// Share of training pairs under the same key that this rule got right.
+    /// Share of training pairs under the same key that this rule gets right,
+    /// smoothed by the next shorter suffix; a further rule carries that of the
+    /// likeliest one, because one threshold decides about the whole suffix.
     pub confidence: f64,
 }
 
@@ -28,9 +30,9 @@ pub struct Thresholds {
 }
 
 impl Thresholds {
-    /// The threshold governing one rule bucket.
+    /// The threshold governing one rule bucket, further rules included.
     pub(super) const fn for_bucket(self, bucket: u8) -> f64 {
-        if bucket == CaseKey::MidSentenceCapital.byte() {
+        if bucket % 3 == CaseKey::MidSentenceCapital.byte() % 3 {
             self.proper_noun
         } else {
             self.general
@@ -61,7 +63,7 @@ pub struct Pair {
 #[derive(Debug, Default)]
 pub struct Tables {
     /// Language-aware case mapping shared by training and lookup.
-    pub(super) casing: Casing,
+    pub(crate) casing: Casing,
     /// Surface form to lemma, case sensitive.
     pub exact: IndexMap<String, String>,
     /// Lowercased surface form to lemma.
@@ -72,7 +74,8 @@ pub struct Tables {
     pub entities: IndexMap<String, String>,
     /// Locale-lowercased entity aliases, isolated from exact entity lookups.
     pub entities_lower: IndexMap<String, String>,
-    /// Case bucket and suffix, to the rule learned for it.
+    /// Case bucket and suffix, to the likeliest rule. Buckets from `3` on hold
+    /// further rules of the same suffix, three buckets to a rank.
     pub rules: IndexMap<String, Trained>,
 }
 

@@ -14,7 +14,7 @@ from it. It reads only committed files:
 
 | Input | What it holds |
 | --- | --- |
-| `evidence/speed/` | Speed and memory receipts (C9): `cells.jsonl.gz` has one record per timed cell, `summary.json` the medians, `environment.json` the machine and the hashes of engine, wheel and harness |
+| `evidence/speed/` | Speed and memory receipts (C9): `cells.jsonl.gz` has one record per timed cell, `summary.json` the medians, `copies.json` the packages that had no tables when they were timed, `environment.json` the machine and the hashes of engine, wheel and harness |
 | `evidence/census/` | Other lemmatizers scored on the same test words, and the split-drift report used to drop test leakage |
 | [`../dictionaries/catalog/`](../dictionaries/catalog) | The dictionary release: `evaluation.json` (accuracy of every package), `DICTIONARIES.json` (sources, licenses, input hashes, archive sizes) |
 
@@ -32,14 +32,19 @@ carries `reused_from`.
 Each start of a run snapshots the environment, including the SHA-256 of every harness
 file (`environment*.json`; those of the reused run are under `evidence/speed/reused/`).
 The harness changed between starts: the reused competitor cells were timed by an
-earlier `bench.py`, and the udlex cells by the version in `harness/speed`, which
-differs from the measured files only in reading the list of paused services from
-`UDLEX_SPEED_PAUSE` and in printing its report headings in English.
+earlier `bench.py`, and the udlex cells by an earlier state of `harness/speed`. Its
+files were edited after the measurement; only `native/Cargo.toml` still has the
+recorded hash.
 The first 16 udlex cells (Abkhaz, and one Abaza cell) were timed before a restart, by
 the `bench.py` of `environment.json`, which differs only in not skipping languages
 whose cells are all done.
 The worker (`worker.py`) and the native udlex worker have the same hashes in every
 snapshot.
+
+The harness is here to be read; it does not run from this repository alone. Two parts
+are not published: `compare_engines.py`, which opens spaCy and Trankit and which
+`bench.py run` hashes for every system, and the `bench` package, which opens simplemma
+and LemmaGen3.
 
 `scripts/collect_evidence.py` copied the receipts into this directory and recorded the
 digests of the release it timed. It keeps every measured value and drops what describes the machine's other
@@ -57,5 +62,7 @@ Running it again on the same originals gives byte-identical files.
 - A language is dropped for a system when its model was trained on more than 1 % of our
   test sentences (split-drift report), when Stanza has no lemmatizer for it, or when
   Stanza's lemma dictionary knows at least half of the test word types our train lacks.
+- For five spaCy languages (German, English, Croatian, Russian and Ukrainian) the UD
+  release behind the model is not known, so this check was not possible; they stay in.
 - Speed-ups are geometric means of per-language ratios on the languages both systems
   were timed on; rates are medians over languages.

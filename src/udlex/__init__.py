@@ -1,5 +1,8 @@
 """Dictionary lemmatization: Rust lookup and training, Python discovery and CLI."""
 
+# From Python 3.15 on, it loads at its first use.
+__lazy_modules__ = ["udlex.user_dictionary"]
+
 import os
 from importlib.machinery import PathFinder
 from os import PathLike
@@ -45,6 +48,7 @@ from udlex.catalog import is_manifested as _is_manifested
 from udlex.catalog import read as _read_catalog
 from udlex.catalog import resolve as _resolve_language
 from udlex.catalog import suggest as _suggest
+from udlex.catalog import wheel_code as _wheel_code
 from udlex.user_dictionary import (
     UserBundleVerification,
     UserDictionary,
@@ -112,21 +116,55 @@ def bundle_paths() -> tuple[Path, ...]:
     if spec is None or spec.loader is not None or spec.origin is not None:
         return (DEFAULT_BUNDLE,)
     paths = spec.submodule_search_locations or ()
-    return tuple(dict.fromkeys(Path(path) for path in paths)) or (DEFAULT_BUNDLE,)
+    # Red Hat has lib64 and lib on the path; a virtual environment links the two.
+    distinct = {Path(path).resolve(): Path(path) for path in paths}
+    return tuple(p for p in distinct.values() if not _is_empty(p)) or (DEFAULT_BUNDLE,)
 
 
-def _installed_catalog() -> tuple[tuple[Language, Path], ...]:
-    """Index every installed namespace portion without choosing a winner."""
+def _is_empty(portion: Path) -> bool:
+    """Tell the folder that pip leaves behind when it removes the last dictionary."""
+    try:
+        return not any(portion.iterdir())
+    except OSError:
+        return False  # whoever reads the portion reports the reason
+
+
+def _is_same_dictionary(left: Path, right: Path) -> bool:
+    """Compare two lexicons by generation, which is named by its content."""
+    pointers = [left / "current", right / "current"]
+    return (
+        all(pointer.is_file() for pointer in pointers)
+        and pointers[0].read_bytes() == pointers[1].read_bytes()
+    )
+
+
+def _installed_catalog(
+    wheels: tuple[tuple[Path, str], ...] = (),
+) -> tuple[tuple[Language, Path], ...]:
+    """Index every installed namespace portion, or `wheels` alone.
+
+    Installing a dictionary that is there for everybody can add a second copy for
+    this user; of two equal copies the first counts.
+    """
     found: list[tuple[Language, Path]] = []
     by_iso: dict[str, tuple[Language, Path]] = {}
     by_config: dict[str, tuple[Language, Path]] = {}
-    for directory in bundle_paths():
-        for language in _read_catalog(directory):
+    for directory, own in wheels or [(path, None) for path in bundle_paths()]:
+        try:
+            listed = _read_catalog(directory, own)
+        except (OSError, ValueError):
+            if wheels and found:
+                continue  # this user cannot repair the copy of everybody
+            raise
+        for language in listed:
             if previous := by_iso.get(language.iso639_3):
                 other, origin = previous
+                copies = origin / other.lexicon, directory / language.lexicon
+                if _is_same_dictionary(*copies):
+                    continue
                 message = (
                     f"duplicate ISO 639-3 code {language.iso639_3!r} in "
-                    f"{origin / other.lexicon} and {directory / language.lexicon}"
+                    f"{copies[0]} and {copies[1]}"
                 )
                 raise ValueError(message)
             if previous := by_config.get(language.lexicon):
@@ -145,8 +183,11 @@ def _installed_catalog() -> tuple[tuple[Language, Path], ...]:
 
 
 def _installed_entry(name: str) -> tuple[Language, Path]:
-    """Resolve one installed ISO/config/alias after validating all portions."""
-    installed = _installed_catalog()
+    """Resolve one installed ISO/config/alias, by its own wheels if it has any."""
+    wheels = tuple(
+        (path, code) for path in bundle_paths() if (code := _wheel_code(name, path))
+    )
+    installed = _installed_catalog(wheels)
     direct = [
         entry for entry in installed if name in {entry[0].iso639_3, entry[0].lexicon}
     ]
@@ -184,10 +225,16 @@ def _not_installed(name: str, listed: list[Language]) -> str:
         if configured
         else f"{BUNDLE_VARIABLE} is unset"
     )
+    # The variable hides installed dictionaries, so installing one would not help.
+    install = (
+        ""
+        if hint or configured
+        else "run 'udlex install' with an ISO 639-3 code (e.g. eng, rus, fin), "
+    )
     return (
         f"no installed lexicon for {name!r}{meant}. Available: {available}. "
-        f"Searched {searched} ({origin}). Please pass a bundle directory or set "
-        f"{BUNDLE_VARIABLE}."
+        f"Searched {searched} ({origin}). Please {install}pass a bundle directory "
+        f"or set {BUNDLE_VARIABLE}."
     )
 
 
@@ -255,21 +302,21 @@ def load(  # noqa: PLR0913
 ) -> Lexicon:
     """Open an installed language, or one from an explicit bundle directory.
 
-    ``load("rus")`` uses :func:`bundle_paths` and rejects duplicate ISO/config
-    identities. ``load(directory, "rus")`` opens one caller-selected bundle.
+    ``load("rus")`` uses :func:`bundle_paths` and rejects different dictionaries
+    of one ISO/config. ``load(directory, "rus")`` opens one caller-selected bundle.
 
     Args:
-        bundle_or_language: An ISO 639-3 code such as ``"rus"`` (or a treebank
-            name such as ``"ru_taiga"``) when ``language`` is omitted;
-            otherwise the bundle directory.
+        bundle_or_language: An ISO 639-3 code such as ``"rus"`` (or the name of
+            a lexicon you built) when ``language`` is omitted; otherwise the
+            bundle directory.
         language: The language inside an explicit bundle directory.
         user_bundle: Manual-override root; defaults to
             :envvar:`UDLEX_USER_BUNDLE` when set.
         use_rules: Enable suffix guesses for unknown words.
         use_external: Enable exact and lowercase external-dictionary lookup.
         use_entities_lower: Retry entity lookup with language-aware lowercase.
-            ``None`` uses the span policy (enabled for ``ces`` and ``rus``)
-            and disables retry for entity tokens; a bool sets both profiles.
+            ``None`` follows the dictionary for spans (no released one turns
+            it on) and disables retry for entity tokens; a bool sets both.
         **advanced: :class:`Probes` for ablations and acceptance runs.
 
     Returns:
@@ -305,15 +352,13 @@ def load(  # noqa: PLR0913
         resolved_language = _resolve_language(language, directory_path)
     resolved_user_bundle = user_bundle
     if resolved_user_bundle is None and advanced.get("use_user", True):
-        resolved_user_bundle = os.environ.get(USER_BUNDLE_VARIABLE)
+        resolved_user_bundle = os.environ.get(USER_BUNDLE_VARIABLE) or None
         if resolved_user_bundle is not None and not Path(resolved_user_bundle).is_dir():
             message = (
                 f"{USER_BUNDLE_VARIABLE}={resolved_user_bundle}: no such directory; "
                 f"unset it or create the user bundle with udlex.UserDictionary"
             )
             raise FileNotFoundError(message)
-    if not use_external:
-        advanced.setdefault("use_external_lower", False)
     try:
         return _load(
             os.fspath(directory_path),
@@ -329,7 +374,8 @@ def load(  # noqa: PLR0913
             **advanced,
         )
     except OSError as error:
-        if language is not None:
+        # The error of a folder of that name already says what is wrong with it.
+        if language is not None and not (directory_path / resolved_language).is_dir():
             listed = list(_read_catalog(directory_path))
             if not any(
                 resolved_language in {entry.iso639_3, entry.lexicon} for entry in listed
@@ -353,6 +399,9 @@ def compile_bundle(directory: StrPath) -> Compiled:
 def prune_bundle(directory: StrPath) -> bool:
     """Atomically republish a compiled lexicon without builder source TSVs.
 
+    The sources in its earlier generations are deleted. Their lookup tables
+    stay, because a running program may still read them.
+
     Refuses a lexicon of a manifest-backed bundle: the new generation would
     no longer match the manifest, and the whole bundle would stop loading.
 
@@ -367,7 +416,7 @@ def prune_bundle(directory: StrPath) -> bool:
         ValueError: If the lexicon belongs to a manifest-backed bundle.
         OSError: If the directory cannot be read or republished.
     """
-    path = Path(os.fspath(directory))
+    path = Path(directory).absolute()
     if _is_manifested(path.parent):
         msg = (
             f"{path}: refusing to prune a lexicon of a generation-bound published "
@@ -381,7 +430,8 @@ def supported_languages(bundle: StrPath | None = None) -> tuple[Language, ...]:
     """List the languages a bundle can lemmatise, ordered by ISO 639-3 code.
 
     Reads metadata without opening lookup tables. Without a directory, merges
-    installed namespace portions and rejects duplicate ISO codes or configs.
+    installed namespace portions and rejects different dictionaries of one ISO
+    code or config.
 
     Args:
         bundle: One explicit bundle directory.

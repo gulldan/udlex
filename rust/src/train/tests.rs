@@ -3,7 +3,7 @@ use crate::normalization::Casing;
 use crate::probe::{self, Options};
 use crate::rule::CaseAction;
 
-use super::building::{Shape, case_of};
+use super::building::{Shape, case_of, refit_for_language};
 use super::evaluation::round3;
 use super::writing::pack;
 use super::*;
@@ -49,6 +49,26 @@ fn identity_variant_still_matches_lowercased_entity_keys() {
     );
     assert_eq!(answer.lemma, "OpenAI");
     assert_eq!(answer.source, probe::Source::EntityLower);
+}
+
+#[test]
+fn a_mention_already_in_lowercase_asks_the_lowercased_entity_keys() {
+    let entities = ["OpenAI", "New York"].map(|name| (name.to_owned(), name.to_owned()));
+    let tables = build_with_entities(&[], vec![], entities.to_vec());
+    let view = View::new(&tables, Thresholds::default(), Variant::Identity);
+    let options = Options {
+        use_entities_lower: true,
+        ..Options::default().entity_lookup()
+    };
+    let span = |text, tokens: &[&str]| {
+        probe::span_lemma_with_info(&view, text, tokens, None, false, options).lemma
+    };
+    assert_eq!(
+        probe::lemma_with_info(&view, "openai", false, options).lemma,
+        "OpenAI"
+    );
+    assert_eq!(span("openai", &[]), "OpenAI");
+    assert_eq!(span("new york", &["new", "york"]), "New York");
 }
 
 #[test]
@@ -136,16 +156,92 @@ fn differently_cased_identity_entities_have_no_arbitrary_lower_canonical() {
 }
 
 #[test]
-fn a_rule_needs_four_observations() {
-    let three: Vec<Pair> = ["кота", "рота", "лота"]
-        .iter()
-        .map(|form| pair(form, &form[..form.len() - 2]))
-        .collect();
-    assert!(build(&three, vec![]).rules.is_empty());
+fn a_lemma_of_the_text_is_a_form_of_itself() {
+    let tables = build(
+        &[
+            pair("roses", "rose"),
+            pair("saws", "saw"),
+            pair("saw", "see"),
+            pair("left", "leave"),
+            pair("left", "leave"),
+            pair("left", "leaf"),
+            pair("nothing", ""),
+        ],
+        vec![("rose".to_owned(), "rise".to_owned())],
+    );
+    let exact = |key: &str| tables.exact.get(key).map(String::as_str);
+    assert_eq!(exact("rose"), Some("rose"));
+    assert!(tables.external.is_empty());
+    // Also one that lost the vote for its form.
+    assert_eq!(exact("leaf"), Some("leaf"));
+    // What the text says about the form itself goes first.
+    assert_eq!(exact("saw"), Some("see"));
+    assert_eq!(exact(""), None);
+}
 
-    let mut four = three;
-    four.push(pair("мота", "мот"));
-    assert!(!build(&four, vec![]).rules.is_empty());
+/// What an unseen word gets from the rules of `training`.
+fn guessed(training: &[Pair], word: &str) -> String {
+    View::new(
+        &build(training, vec![]),
+        Thresholds::default(),
+        Variant::Full,
+    )
+    .lemma(word, false)
+    .into_owned()
+}
+
+/// Forms that lose their last letter.
+fn cut(forms: &[&str]) -> Vec<Pair> {
+    forms
+        .iter()
+        .map(|form| pair(form, form.trim_end_matches('а')))
+        .collect()
+}
+
+#[test]
+fn a_change_seen_a_few_times_is_no_rule() {
+    let forms = ["кота", "рыба", "нога", "лапа", "коза"];
+    assert_eq!(guessed(&cut(&forms[..4]), "вода"), "вода");
+    assert_eq!(guessed(&cut(&forms), "вода"), "вод");
+    // Nor does a change common elsewhere spread to an ending never seen.
+    let once = [cut(&forms), vec![pair("мыши", "мышь")]].concat();
+    assert_eq!(guessed(&once, "ночи"), "ночи");
+}
+
+#[test]
+fn a_rare_suffix_answers_as_its_shorter_one_and_a_frequent_one_for_itself() {
+    let cuts = cut(&["ата", "бта", "вта", "гта", "дта", "жта", "зта", "кта"]);
+    let answer = |kept: &[&str]| {
+        let kept: Vec<Pair> = kept.iter().map(|form| pair(form, form)).collect();
+        guessed(&[cuts.clone(), kept].concat(), "ёюта")
+    };
+    assert_eq!(answer(&["юта"]), "ёют");
+    assert_eq!(answer(&["юта", "аюта", "бюта", "вюта", "гюта"]), "ёюта");
+}
+
+#[test]
+fn a_suffix_that_decides_as_its_shorter_one_is_not_written() {
+    let tables = build(&cut(&["кота", "рота", "лота", "мота", "пота"]), vec![]);
+    let written = |general| {
+        let temporary = tempfile::tempdir().unwrap();
+        let thresholds = Thresholds {
+            general,
+            proper_noun: 0.0,
+        };
+        write_sources(&tables, Variant::Full, thresholds, temporary.path()).unwrap();
+        std::fs::read_to_string(temporary.path().join("rules.tsv")).unwrap()
+    };
+    assert!(tables.rules.len() > 5);
+    assert_eq!(written(0.0).lines().count(), 1);
+    assert!(written(0.0).starts_with("0а\t"));
+    // A stop with nothing shorter says what a missing suffix says.
+    assert_eq!(written(2.0), "");
+}
+
+#[test]
+fn a_cut_that_does_not_fit_its_byte_is_not_learned() {
+    let tables = build(&[pair(&"x".repeat(300), "url")], vec![]);
+    assert!(tables.rules.is_empty());
 }
 
 #[test]
@@ -167,6 +263,25 @@ fn the_cut_counts_characters_not_bytes() {
     let shape = Shape::between("котами", "кот", Casing::Root);
     assert_eq!(shape.cut, 3);
     assert_eq!(shape.add, "");
+}
+
+#[test]
+fn words_that_are_their_own_lemma_teach_copying_and_no_other_capitals() {
+    let same =
+        |forms: &[&str]| -> Vec<Pair> { forms.iter().map(|form| pair(form, form)).collect() };
+    let names = same(&["Asia", "Ikea", "Kenya", "Malta", "Nokia"]);
+    for word in ["Omega", "NASA", "McKenna"] {
+        assert_eq!(guessed(&names, word), word);
+    }
+    assert_eq!(
+        guessed(&same(&["bus", "gas", "lens", "glass", "news"]), "iOS"),
+        "iOS"
+    );
+    let inflected: Vec<Pair> = ["Asias", "Ikeas", "Kenyas", "Maltas", "Nokias"]
+        .iter()
+        .map(|form| pair(form, form.trim_end_matches('s')))
+        .collect();
+    assert_eq!(guessed(&[names, inflected].concat(), "Omegas"), "Omega");
 }
 
 #[test]
@@ -225,7 +340,7 @@ fn a_variant_hides_the_tables_it_drops() {
 
 #[test]
 fn a_rule_below_its_threshold_stops_rather_than_softens() {
-    // Three of four observations agree, so confidence is 0.75. Above the
+    // Three of four observations agree, which smoothing makes 0.52. Above the
     // threshold it fires; below it the token comes back untouched instead
     // of falling through to a shorter, vaguer suffix.
     let training = vec![
@@ -236,12 +351,12 @@ fn a_rule_below_its_threshold_stops_rather_than_softens() {
     ];
     let tables = build(&training, vec![]);
     let permissive = Thresholds {
-        general: 0.7,
-        proper_noun: 0.7,
+        general: 0.5,
+        proper_noun: 0.5,
     };
     let strict = Thresholds {
-        general: 0.8,
-        proper_noun: 0.8,
+        general: 0.6,
+        proper_noun: 0.6,
     };
     assert_eq!(
         View::new(&tables, permissive, Variant::Full).lemma("дта", false),
@@ -314,8 +429,13 @@ fn nothing_scorable_is_not_a_verdict() {
 
 #[test]
 fn repeated_tokens_do_not_fake_rule_support() {
-    let repeated = vec![pair("went", "go"); 100];
-    assert!(build(&repeated, vec![]).rules.is_empty());
+    let once = [
+        pair("sent", "send"),
+        pair("bent", "bend"),
+        pair("went", "go"),
+    ];
+    let repeated = [once.to_vec(), vec![pair("went", "go"); 100]].concat();
+    assert_eq!(build(&repeated, vec![]).rules, build(&once, vec![]).rules);
 }
 
 #[test]
@@ -524,6 +644,32 @@ fn single_word_span_falls_through_to_the_common_chain() {
     let entity = probe::span_lemma_with_info(&view, "Praha", &[], None, false, Options::default());
     assert_eq!(entity.lemma, "Praha");
     assert_eq!(entity.source, probe::Source::Entity);
+}
+
+/// A name is asked in the other spellings as an ordinary word is.
+#[test]
+fn a_name_is_found_in_the_spelling_of_the_tables() {
+    let tables = build_with_entities(
+        &[pair("Amazon'dan", "Amazon")],
+        vec![],
+        vec![
+            ("O'Neala".to_owned(), "O'Neal".to_owned()),
+            ("Туркменистана".to_owned(), "Туркменистан".to_owned()),
+        ],
+    );
+    let view = View::new(&tables, Thresholds::default(), Variant::Full);
+    let options = Options::default();
+    let stressed = "Туркмениста\u{301}на";
+    for (name, lemma, source) in [
+        ("Amazon\u{2019}dan", "Amazon", probe::Source::Exact),
+        ("O\u{2019}Neala", "O'Neal", probe::Source::Entity),
+        (stressed, "Туркменистан", probe::Source::Entity),
+    ] {
+        let answer = probe::span_lemma_with_info(&view, name, &[], None, false, options);
+        assert_eq!((answer.lemma.as_ref(), answer.source), (lemma, source));
+    }
+    let answer = probe::lemma_with_info(&view, stressed, false, options.entity_lookup());
+    assert_eq!(answer.lemma, "Туркменистан");
 }
 
 #[test]
@@ -843,6 +989,15 @@ fn canonical_equivalents_and_turkic_case_share_lookup_keys() {
 }
 
 #[test]
+fn a_rule_answer_is_composed_where_its_suffix_meets_the_stem() {
+    let pairs = ["tabs", "robs", "cubs", "webs", "jobs"]
+        .map(|form| pair(form, &form.replace('s', "\u{301}")));
+    let tables = build(&pairs, vec![]);
+    let view = View::new(&tables, Thresholds::default(), Variant::Full);
+    assert_eq!(view.lemma("cafes", false), "caf\u{e9}");
+}
+
+#[test]
 fn unrepresentable_rules_and_nonfinite_thresholds_are_rejected() {
     assert!(pack(256, CaseAction::Lower, 0).is_err());
     assert!(pack(0, CaseAction::Lower, 1_u64 << 48).is_err());
@@ -931,7 +1086,7 @@ fn refit_from_resolved_auxiliary_tables_equals_a_clean_full_rebuild() {
         entities.clone(),
         "tur",
     );
-    let reused = refit_for_language(&full_training, calibration);
+    let reused = refit_for_language(&full_training, calibration, false);
     let clean = build_for_language_with_entities(&full_training, external, entities, "tur");
 
     assert_eq!(reused.casing, clean.casing);
@@ -976,10 +1131,13 @@ fn entity_refit_preserves_lower_conflicts_and_fails_closed_on_new_evidence() {
             ("London".to_owned(), "London".to_owned()),
             ("LONDON".to_owned(), "London postal district".to_owned()),
             ("Anchors".to_owned(), "Anchors".to_owned()),
+            ("Janas".to_owned(), "Jana".to_owned()),
+            ("Janas".to_owned(), "Janas".to_owned()),
         ],
         "eng",
     );
     assert!(!calibration.entities_lower.contains_key("london"));
+    assert!(!calibration.entities_lower.contains_key("janas"));
 
     let refitted = refit_for_language_with_entities(
         &[pair("cats", "cat"), pair("dogs", "dog")],
@@ -988,9 +1146,11 @@ fn entity_refit_preserves_lower_conflicts_and_fails_closed_on_new_evidence() {
             ("Parises".to_owned(), "Paris".to_owned()),
             ("Anchors".to_owned(), "Anchor".to_owned()),
         ],
+        false,
     );
 
     assert!(!refitted.entities_lower.contains_key("london"));
+    assert!(!refitted.entities_lower.contains_key("janas"));
     assert_eq!(
         refitted.entities.get("Parises").map(String::as_str),
         Some("Paris")
@@ -1002,8 +1162,25 @@ fn entity_refit_preserves_lower_conflicts_and_fails_closed_on_new_evidence() {
 }
 
 #[test]
+fn a_cut_too_long_for_the_rule_table_becomes_a_stop() {
+    let link = |page: usize| format!("{}{page}.html", "x".repeat(300));
+    let links: Vec<Pair> = (0..5).map(|page| pair(&link(page), "url")).collect();
+    let tables = build(&links, vec![]);
+    let temporary = tempfile::tempdir().unwrap();
+    write_sources(
+        &tables,
+        Variant::Full,
+        Thresholds::default(),
+        temporary.path(),
+    )
+    .unwrap();
+    let view = View::new(&tables, Thresholds::default(), Variant::Full);
+    assert_eq!(view.lemma(&link(7), false), link(7));
+}
+
+#[test]
 fn suffix_rules_never_rewrite_a_token_without_letters() {
-    let pairs: Vec<Pair> = ["кот", "пёс", "дом", "лес"]
+    let pairs: Vec<Pair> = ["кот", "пёс", "дом", "лес", "сон"]
         .iter()
         .map(|stem| pair(&format!("{stem}."), stem))
         .collect();

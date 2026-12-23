@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,8 +15,8 @@ use yada::builder::DoubleArrayBuilder;
 use super::{
     ENTRIES_FILE, META_FILE, RECEIPT_FILE, ROOT_MANIFEST, STRINGS_FILE, STRINGS_INDEX_FILE,
     TABLE_NAME, UserDictionary, UserDictionaryChange, UserDictionaryMeta, UserDictionaryReceipt,
-    UserEntry, UserEntryCounts, real_directory, root_manifest_bytes, source_error,
-    validate_bundle_root, validate_fields, validate_iso,
+    UserEntry, UserEntryCounts, finished_generations, never_published, real_directory,
+    root_manifest_bytes, source_error, validate_bundle_root, validate_fields, validate_iso,
 };
 use crate::format::{
     MAX_USER_DICTIONARY_ENTRIES, MAX_USER_DICTIONARY_FIELD_BYTES, NORMALIZATION,
@@ -27,13 +27,16 @@ use crate::lexicon::runtime::fst_error;
 use crate::lexicon::table::encode_key_into;
 use crate::lexicon::{CURRENT, Error, FileIntegrity, GENERATIONS, Result};
 use crate::normalization::{Casing, nfc};
-use crate::secure_fs::{OpenRegularError, StabilityError};
+use crate::secure_fs::{OpenRegularError, StabilityError, WriterLock, rename_over};
 
 const LOCK_FILE: &str = ".write.lock";
 const MAX_IMPORT_LINE_BYTES: usize = MAX_USER_DICTIONARY_FIELD_BYTES * 2 + 32;
 const DA_SIZE_TOLERANCE: usize = 4;
 const DA_MAX_PREMIUM_BYTES: usize = 1024 * 1024;
 const DA_BLOCK_UNITS: usize = 256;
+/// yada builds a double array with one nested call per key byte, so a long
+/// form would overrun the stack; 128 KiB, a thread of musl, hold about 370.
+const MAX_DA_KEY_BYTES: usize = 255;
 
 static GENERATION_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -110,6 +113,19 @@ impl UserDictionaryEditor {
         })
     }
 
+    /// The outcome of an operation that has nothing to change in a language that
+    /// does not exist. It must not create one: udlex 1.0 refuses a language
+    /// directory without `current`.
+    fn untouched(&self) -> Option<UserDictionaryUpdate> {
+        std::fs::symlink_metadata(self.root.join(&self.iso639_3))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            .then_some(UserDictionaryUpdate {
+                changed: false,
+                generation: None,
+                entries: 0,
+            })
+    }
+
     /// Create an authenticated empty language snapshot.
     ///
     /// Calling `init` for an already initialized language is an idempotent
@@ -155,14 +171,15 @@ impl UserDictionaryEditor {
         if old.as_deref() == Some(entry.lemma.as_str()) {
             return Ok(transaction.noop(snapshot.len()));
         }
-        if old.is_some() && !replace {
+        if let Some(old) = &old
+            && !replace
+        {
             return Err(Error::Invalid {
                 path: self.root.join(&self.iso639_3),
                 message: format!(
-                    "{} key {:?} already maps to {:?}; pass replace=true to change it",
+                    "{} key {:?} already maps to {old:?}; pass replace=true to change it",
                     entry.match_mode.name(),
                     entry.form,
-                    old
                 ),
             });
         }
@@ -198,10 +215,19 @@ impl UserDictionaryEditor {
         reason: &str,
     ) -> Result<UserDictionaryUpdate> {
         validate_audit(actor, reason, &self.root)?;
-        let key = canonical_key(&self.iso639_3, form, match_mode)?;
+        let mut key = canonical_key(&self.iso639_3, form, match_mode)
+            .or_else(|_| canonical_key(&self.iso639_3, form.trim(), match_mode))?;
+        if let Some(update) = self.untouched() {
+            return Ok(update);
+        }
         let transaction = Transaction::begin(self)?;
         let mut snapshot = transaction.snapshot()?;
-        let old = snapshot.remove(&(match_mode, key.clone()));
+        let mut old = snapshot.remove(&(match_mode, key.clone()));
+        if old.is_none() {
+            // Only udlex up to 1.0.1 stored the spaces around a form.
+            key = canonical_key(&self.iso639_3, form.trim(), match_mode)?;
+            old = snapshot.remove(&(match_mode, key.clone()));
+        }
         let Some(old) = old else {
             return Ok(transaction.noop(snapshot.len()));
         };
@@ -240,6 +266,11 @@ impl UserDictionaryEditor {
     ) -> Result<UserDictionaryUpdate> {
         validate_audit(actor, reason, &self.root)?;
         let imported = read_import(path.as_ref(), &self.iso639_3)?;
+        if imported.is_empty()
+            && let Some(update) = self.untouched()
+        {
+            return Ok(update);
+        }
         let transaction = Transaction::begin(self)?;
         let mut snapshot = transaction.snapshot()?;
         let mut changes = Vec::new();
@@ -248,14 +279,15 @@ impl UserDictionaryEditor {
             if old.as_deref() == Some(lemma.as_str()) {
                 continue;
             }
-            if old.is_some() && !replace {
+            if let Some(old) = &old
+                && !replace
+            {
                 return Err(Error::Invalid {
                     path: path.as_ref().to_owned(),
                     message: format!(
-                        "{} key {:?} conflicts with active value {:?}; pass replace=true",
+                        "{} key {:?} conflicts with active value {old:?}; pass replace=true",
                         key.0.name(),
                         key.1,
-                        old
                     ),
                 });
             }
@@ -293,9 +325,13 @@ impl UserDictionaryEditor {
                 message: format!("invalid rollback generation {generation:?}"),
             });
         }
-        let transaction = Transaction::begin(self)?;
-        let target_path = transaction.language_root.join(GENERATIONS).join(generation);
+        let target_path = self
+            .root
+            .join(&self.iso639_3)
+            .join(GENERATIONS)
+            .join(generation);
         let target = UserDictionary::open_directory(&target_path, &self.iso639_3, generation)?;
+        let transaction = Transaction::begin(self)?;
         let target_snapshot = snapshot_map(target.entries()?)?;
         let current_snapshot = transaction.snapshot()?;
         if target_snapshot == current_snapshot {
@@ -321,47 +357,17 @@ impl UserDictionaryEditor {
     /// Returns an error if the root, language directory, any generation path,
     /// or any historical generation is corrupt.
     pub fn history(&self) -> Result<Vec<UserDictionaryReceipt>> {
-        validate_bundle_root(&self.root)?;
-        let language_root = self.root.join(&self.iso639_3);
-        match std::fs::symlink_metadata(&language_root) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(source) => {
-                return Err(Error::Io {
-                    path: language_root,
-                    source,
-                });
-            }
-            Ok(_) => real_directory(&language_root, "user language root")?,
-        }
         // Authenticate current as well; history must not hide a broken active
         // pointer behind otherwise healthy old generations.
-        let _active = UserDictionary::open(&language_root)?;
+        if UserDictionary::open_from_bundle(&self.root, &self.iso639_3)?.is_none() {
+            return Ok(Vec::new());
+        }
+        let language_root = self.root.join(&self.iso639_3);
         let generations = language_root.join(GENERATIONS);
-        real_directory(&generations, "user generations path")?;
         let mut receipts = Vec::new();
-        for item in std::fs::read_dir(&generations).map_err(|source| Error::Io {
-            path: generations.clone(),
-            source,
-        })? {
-            let item = item.map_err(|source| Error::Io {
-                path: generations.clone(),
-                source,
-            })?;
-            let name = item.file_name().into_string().map_err(|_| Error::Invalid {
-                path: item.path(),
-                message: "generation directory name is not valid UTF-8".to_owned(),
-            })?;
-            if name.starts_with(".building-") {
-                real_directory(&item.path(), "staged user generation path")?;
-                continue;
-            }
-            if !crate::secure_fs::valid_generation_id(&name) {
-                return Err(Error::Invalid {
-                    path: item.path(),
-                    message: format!("invalid historical generation identifier {name:?}"),
-                });
-            }
-            let dictionary = UserDictionary::open_directory(&item.path(), &self.iso639_3, &name)?;
+        for name in finished_generations(&language_root)? {
+            let directory = generations.join(&name);
+            let dictionary = UserDictionary::open_directory(&directory, &self.iso639_3, &name)?;
             receipts.push(dictionary.receipt().clone());
         }
         receipts.sort_by(|left, right| {
@@ -403,7 +409,7 @@ impl UserDictionaryEditor {
 struct Transaction {
     language_root: PathBuf,
     current: Option<UserDictionary>,
-    _lock: File,
+    _lock: WriterLock,
 }
 
 impl Transaction {
@@ -411,11 +417,15 @@ impl Transaction {
         ensure_bundle_root(&editor.root)?;
         let language_root = editor.root.join(&editor.iso639_3);
         create_real_directory(&language_root, "user language root")?;
-        let lock = open_writer_lock(&language_root.join(LOCK_FILE))?;
+        let lock_path = language_root.join(LOCK_FILE);
+        let lock = WriterLock::open(&lock_path, File::lock).map_err(|source| Error::Io {
+            path: lock_path,
+            source,
+        })?;
         let current_path = language_root.join(CURRENT);
         let current = match std::fs::symlink_metadata(&current_path) {
             Ok(_) => Some(UserDictionary::open(&language_root)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) if never_published(&language_root) => None,
             Err(source) => {
                 return Err(Error::Io {
                     path: current_path,
@@ -423,6 +433,10 @@ impl Transaction {
                 });
             }
         };
+        let generations = language_root.join(GENERATIONS);
+        if real_directory(&generations, "user generations path").is_ok() {
+            crate::secure_fs::remove_abandoned_staging(&generations);
+        }
         Ok(Self {
             language_root,
             current,
@@ -514,10 +528,7 @@ impl Transaction {
             path: staging.clone(),
             source,
         })?;
-        let mut guard = StagingGuard {
-            path: staging.clone(),
-            armed: true,
-        };
+        let _guard = StagingGuard(staging.clone());
         fault!("after_staging", &staging)?;
         write_generation(&staging, snapshot, &receipt)?;
         let opened = UserDictionary::open_directory(&staging, &receipt.iso639_3, &generation)?;
@@ -541,18 +552,9 @@ impl Transaction {
         fault!("after_lookup_verify", &staging)?;
         // Windows will not rename a directory while its files are mapped.
         drop(opened);
-        sync_directory(&staging)?;
+        sync_directory_entry(&staging)?;
         fault!("after_staging_sync", &staging)?;
-        let final_path = generations.join(&generation);
-        std::fs::rename(&staging, &final_path).map_err(|source| Error::Io {
-            path: final_path.clone(),
-            source,
-        })?;
-        guard.armed = false;
-        fault!("after_generation_rename", &final_path)?;
-        sync_directory_entry(&generations)?;
-        fault!("after_generation_dir_sync", &generations)?;
-        publish_current(&self.language_root, &generation)?;
+        publish(&self.language_root, &staging, &generation)?;
         Ok(UserDictionaryUpdate {
             changed: true,
             generation: Some(generation),
@@ -561,16 +563,12 @@ impl Transaction {
     }
 }
 
-struct StagingGuard {
-    path: PathBuf,
-    armed: bool,
-}
+/// Removes a staged generation that was not renamed to its final name.
+struct StagingGuard(PathBuf);
 
 impl Drop for StagingGuard {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -634,7 +632,15 @@ fn read_import(path: &Path, iso639_3: &str) -> Result<BTreeMap<(UserMatch, Strin
             line: physical_line,
             message: "row is not valid UTF-8".to_owned(),
         })?;
-        let mut fields = text.split('\t');
+        // Windows editors start a UTF-8 file with a mark that is not text
+        // and end its rows with CR LF.
+        let text = match text.strip_prefix('\u{feff}') {
+            Some(unmarked) if physical_line == 1 => unmarked,
+            _ => text,
+        };
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        // Text is never cut into a token with a space at its edge.
+        let mut fields = text.split('\t').map(str::trim);
         let (Some(form), Some(lemma), Some(mode)) = (fields.next(), fields.next(), fields.next())
         else {
             return source_error(
@@ -655,7 +661,6 @@ fn read_import(path: &Path, iso639_3: &str) -> Result<BTreeMap<(UserMatch, Strin
             line: physical_line,
             message: format!("unknown match mode {mode:?}"),
         })?;
-        validate_fields(form, lemma, iso639_3, path, physical_line)?;
         if !is_nfc(form) || !is_nfc(lemma) {
             return source_error(
                 path,
@@ -667,6 +672,7 @@ fn read_import(path: &Path, iso639_3: &str) -> Result<BTreeMap<(UserMatch, Strin
             UserMatch::Exact => form.to_owned(),
             UserMatch::Lower => Casing::for_language(iso639_3).lowercase(form).into_owned(),
         };
+        validate_fields(&canonical, lemma, iso639_3, path, physical_line)?;
         let key = (match_mode, canonical);
         if rows.insert(key.clone(), lemma.to_owned()).is_some() {
             return Err(Error::Source {
@@ -703,35 +709,22 @@ fn read_import(path: &Path, iso639_3: &str) -> Result<BTreeMap<(UserMatch, Strin
 
 fn read_capped_line(reader: &mut BufReader<File>, path: &Path) -> Result<(Vec<u8>, usize, bool)> {
     let mut line = Vec::new();
-    let mut consumed = 0_usize;
-    loop {
-        let buffer = reader.fill_buf().map_err(|source| Error::Io {
+    let consumed = reader
+        .by_ref()
+        .take(const { MAX_IMPORT_LINE_BYTES as u64 + 1 })
+        .read_until(b'\n', &mut line)
+        .map_err(|source| Error::Io {
             path: path.to_owned(),
             source,
         })?;
-        if buffer.is_empty() {
-            return Ok((line, consumed, true));
-        }
-        let newline = buffer.iter().position(|byte| *byte == b'\n');
-        let take = newline.map_or(buffer.len(), |position| position.saturating_add(1));
-        let body = if newline.is_some() {
-            buffer.get(..take.saturating_sub(1)).unwrap_or_default()
-        } else {
-            buffer.get(..take).unwrap_or_default()
-        };
-        if line.len().saturating_add(body.len()) > MAX_IMPORT_LINE_BYTES {
-            return Err(Error::Invalid {
-                path: path.to_owned(),
-                message: format!("import row exceeds {MAX_IMPORT_LINE_BYTES} bytes"),
-            });
-        }
-        line.extend_from_slice(body);
-        reader.consume(take);
-        consumed = consumed.saturating_add(take);
-        if newline.is_some() {
-            return Ok((line, consumed, false));
-        }
+    let eof = line.pop_if(|byte| *byte == b'\n').is_none();
+    if line.len() > MAX_IMPORT_LINE_BYTES {
+        return Err(Error::Invalid {
+            path: path.to_owned(),
+            message: format!("import row exceeds {MAX_IMPORT_LINE_BYTES} bytes"),
+        });
     }
+    Ok((line, consumed, eof))
 }
 
 fn write_generation(
@@ -831,11 +824,23 @@ fn write_generation(
     fault!("after_meta", directory)
 }
 
-// Yada stores a distinct terminal node and value leaf per nonempty key, plus the root.
-const fn minimum_da_bytes(entries: usize) -> usize {
-    entries
-        .saturating_mul(2)
-        .saturating_add(1)
+/// Units yada cannot do without for sorted keys: the root, one per distinct
+/// prefix, and a value leaf per key, in whole blocks.
+fn minimum_da_bytes(keys: &[(String, u32)]) -> usize {
+    let mut units = 1_usize;
+    let mut previous = "";
+    for (key, _) in keys {
+        let shared = previous
+            .bytes()
+            .zip(key.bytes())
+            .take_while(|(left, right)| left == right)
+            .count();
+        units = units
+            .saturating_add(key.len().saturating_sub(shared))
+            .saturating_add(1);
+        previous = key;
+    }
+    units
         .div_ceil(DA_BLOCK_UNITS)
         .saturating_mul(DA_BLOCK_UNITS)
         .saturating_mul(size_of::<u32>())
@@ -892,7 +897,10 @@ fn compile_table(
     } else {
         (Codec::Map, map_bytes)
     };
-    if keys.is_empty() || !da_fits_budget(minimum_da_bytes(keys.len()), automaton.len()) {
+    if keys.is_empty()
+        || keys.iter().any(|(key, _)| key.len() > MAX_DA_KEY_BYTES)
+        || !da_fits_budget(minimum_da_bytes(&keys), automaton.len())
+    {
         return Ok((automaton_codec, automaton));
     }
     let key_refs: Vec<(&[u8], u32)> = keys
@@ -966,7 +974,7 @@ fn ensure_bundle_root(root: &Path) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let bytes = root_manifest_bytes()?;
             let mut temporary =
-                tempfile::NamedTempFile::new_in(root).map_err(|source| Error::Io {
+                crate::secure_fs::temporary_in(root).map_err(|source| Error::Io {
                     path: root.to_owned(),
                     source,
                 })?;
@@ -974,21 +982,17 @@ fn ensure_bundle_root(root: &Path) -> Result<()> {
                 path: manifest_path.clone(),
                 source,
             })?;
-            temporary
-                .as_file_mut()
-                .sync_all()
-                .map_err(|source| Error::Io {
-                    path: manifest_path.clone(),
-                    source,
-                })?;
-            match temporary.persist_noclobber(&manifest_path) {
-                Ok(_) => sync_directory_entry(root),
-                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    validate_bundle_root(root)
-                }
-                Err(error) => Err(Error::Io {
+            crate::secure_fs::sync(temporary.as_file()).map_err(|source| Error::Io {
+                path: manifest_path.clone(),
+                source,
+            })?;
+            // Another first writer may have been faster. Its manifest is the same,
+            // and not every file system has a rename that refuses to replace.
+            match rename_over(temporary, &manifest_path) {
+                Ok(()) => sync_directory_entry(root),
+                Err(source) => validate_bundle_root(root).map_err(|_| Error::Io {
                     path: manifest_path,
-                    source: error.error,
+                    source,
                 }),
             }
         }
@@ -1013,52 +1017,8 @@ fn create_real_directory(path: &Path, description: &str) -> Result<()> {
     real_directory(path, description)
 }
 
-fn open_writer_lock(path: &Path) -> Result<File> {
-    let mut options = OpenOptions::new();
-    options.create(true).read(true).write(true);
-    crate::secure_fs::no_follow(&mut options);
-    let mut file = options.open(path).map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    let path_meta = std::fs::symlink_metadata(path).map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    let file_meta = file.metadata().map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    if path_meta.file_type().is_symlink()
-        || !path_meta.is_file()
-        || !file_meta.is_file()
-        || !crate::secure_fs::same_file(&path_meta, &file_meta)
-    {
-        return Err(Error::Invalid {
-            path: path.to_owned(),
-            message: "writer lock must be one stable regular file".to_owned(),
-        });
-    }
-    file.lock().map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    file.set_len(0).map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    writeln!(file, "{}", std::process::id()).map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    file.sync_all().map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    Ok(file)
-}
-
-fn publish_current(root: &Path, generation: &str) -> Result<()> {
+/// Writes the next `current` beside the active one.
+fn write_pointer(root: &Path, generation: &str) -> Result<tempfile::NamedTempFile> {
     let current = root.join(CURRENT);
     if let Ok(metadata) = std::fs::symlink_metadata(&current)
         && (metadata.file_type().is_symlink() || !metadata.is_file())
@@ -1068,7 +1028,7 @@ fn publish_current(root: &Path, generation: &str) -> Result<()> {
             message: "refusing to replace a symlink or special current pointer".to_owned(),
         });
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(root).map_err(|source| Error::Io {
+    let mut temporary = crate::secure_fs::temporary_in(root).map_err(|source| Error::Io {
         path: root.to_owned(),
         source,
     })?;
@@ -1076,19 +1036,53 @@ fn publish_current(root: &Path, generation: &str) -> Result<()> {
         path: current.clone(),
         source,
     })?;
-    temporary
-        .as_file_mut()
-        .sync_all()
-        .map_err(|source| Error::Io {
-            path: current.clone(),
-            source,
-        })?;
-    fault!("after_current_temp_sync", root)?;
-    temporary.persist(&current).map_err(|error| Error::Io {
+    crate::secure_fs::sync(temporary.as_file()).map_err(|source| Error::Io {
         path: current,
-        source: error.error,
+        source,
     })?;
+    fault!("after_current_temp_sync", root)?;
+    Ok(temporary)
+}
+
+/// Points readers at a renamed generation once that rename is on disk.
+fn switch_current(root: &Path, pointer: tempfile::NamedTempFile) -> Result<()> {
+    let generations = root.join(GENERATIONS);
+    fault!("after_generation_rename", &generations)?;
+    sync_directory_entry(&generations)?;
+    fault!("after_generation_dir_sync", &generations)?;
+    let current = root.join(CURRENT);
+    rename_over(pointer, &current).map_err(|source| Error::Io {
+        path: current,
+        source,
+    })?;
+    fault!("after_current_rename", root)?;
     sync_directory_entry(root)
+}
+
+/// Gives a finished generation its name and points readers at it.
+fn publish(root: &Path, staging: &Path, generation: &str) -> Result<()> {
+    // Before the rename below: from then on history lists the update.
+    let pointer = write_pointer(root, generation)?;
+    let final_path = root.join(GENERATIONS).join(generation);
+    let published = std::fs::rename(staging, &final_path)
+        .map_err(|source| Error::Io {
+            path: final_path.clone(),
+            source,
+        })
+        .and_then(|()| switch_current(root, pointer));
+    if published.is_err() {
+        // `current` tells what is active, not the error: the last flush can fail,
+        // and over NFS a rename can take effect and still report a failure.
+        match std::fs::read_to_string(root.join(CURRENT)) {
+            Ok(active) if active.trim_end() == generation => return Ok(()),
+            Err(unread) if unread.kind() != std::io::ErrorKind::NotFound => {}
+            // Under its staging name the guard removes it.
+            _ => {
+                let _ = std::fs::rename(&final_path, staging);
+            }
+        }
+    }
+    published
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -1103,7 +1097,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         path: path.to_owned(),
         source,
     })?;
-    file.sync_all().map_err(|source| Error::Io {
+    crate::secure_fs::sync(&file).map_err(|source| Error::Io {
         path: path.to_owned(),
         source,
     })
@@ -1131,10 +1125,6 @@ fn integrity(path: &Path) -> Result<FileIntegrity> {
                 path: path.to_owned(),
                 source,
             },
-            crate::secure_fs::MapVerifiedError::LengthOverflow => Error::Invalid {
-                path: path.to_owned(),
-                message: "file size overflow while hashing".to_owned(),
-            },
             crate::secure_fs::MapVerifiedError::Changed => Error::Invalid {
                 path: path.to_owned(),
                 message: "file changed while hashing".to_owned(),
@@ -1156,69 +1146,15 @@ fn map_open_error(path: &Path, error: OpenRegularError) -> Error {
             path: path.to_owned(),
             message: "expected a regular file, not a symlink or special file".to_owned(),
         },
-        OpenRegularError::Changed => Error::Invalid {
-            path: path.to_owned(),
-            message: "file path changed while it was opened".to_owned(),
-        },
     }
 }
 
-/// Opens a regular file to flush it. Windows refuses `FlushFileBuffers` on a
-/// read-only handle, so there the file is opened for writing (nothing is written).
-fn open_for_sync(path: &Path) -> std::io::Result<File> {
-    if cfg!(windows) {
-        OpenOptions::new().write(true).open(path)
-    } else {
-        File::open(path)
-    }
-}
-
-fn sync_directory(directory: &Path) -> Result<()> {
-    for item in std::fs::read_dir(directory).map_err(|source| Error::Io {
+/// Flushes the names in a directory; `write_file` has flushed the contents.
+fn sync_directory_entry(directory: &Path) -> Result<()> {
+    crate::secure_fs::sync_directory(directory).map_err(|source| Error::Io {
         path: directory.to_owned(),
         source,
-    })? {
-        let path = item
-            .map_err(|source| Error::Io {
-                path: directory.to_owned(),
-                source,
-            })?
-            .path();
-        let metadata = std::fs::symlink_metadata(&path).map_err(|source| Error::Io {
-            path: path.clone(),
-            source,
-        })?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(Error::Invalid {
-                path,
-                message: "staged generation may contain regular files only".to_owned(),
-            });
-        }
-        open_for_sync(&path)
-            .and_then(|file| file.sync_all())
-            .map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
-    }
-    sync_directory_entry(directory)
-}
-
-fn sync_directory_entry(directory: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        File::open(directory)
-            .and_then(|file| file.sync_all())
-            .map_err(|source| Error::Io {
-                path: directory.to_owned(),
-                source,
-            })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = directory;
-        Ok(())
-    }
+    })
 }
 
 fn validate_audit(actor: &str, reason: &str, path: &Path) -> Result<()> {
@@ -1243,23 +1179,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn da_lower_bound_respects_shared_prefixes_and_equal_values() {
+    fn da_lower_bound_counts_every_node_once() {
         let mut keysets = vec![
             vec!["a".to_owned(), "aa".to_owned(), "aaa".to_owned()],
             vec!["а".to_owned(), "аб".to_owned(), "猫".to_owned()],
         ];
-        for count in [1, 127, 128, 255, 256, 1024] {
+        for count in [1, 127, 128, 255, 256, 1024, 4096] {
             keysets.push((0..count).map(|index| format!("{index:04x}")).collect());
         }
         for keys in keysets {
-            let rows: Vec<_> = keys.iter().map(|key| (key.as_bytes(), 0)).collect();
-            let encoded = DoubleArrayBuilder::build(&rows).unwrap();
-            assert!(minimum_da_bytes(rows.len()) <= encoded.len());
+            let rows: Vec<_> = keys.into_iter().map(|key| (key, 0)).collect();
+            let nodes: BTreeSet<_> = rows
+                .iter()
+                .flat_map(|(key, _)| (1..=key.len()).map(|end| key.as_bytes().get(..end)))
+                .collect();
+            let units = 1 + nodes.len() + rows.len();
+            let bound = minimum_da_bytes(&rows);
+            assert_eq!(bound, units.div_ceil(256) * 1024);
+            assert!(bound <= DoubleArrayBuilder::build(&rows).unwrap().len());
         }
-        assert_eq!(minimum_da_bytes(127), 1024);
-        assert_eq!(minimum_da_bytes(128), 2048);
-        assert_eq!(minimum_da_bytes(1_000_000), 8_000_512);
-        assert_eq!(minimum_da_bytes(usize::MAX), usize::MAX);
     }
 
     #[test]
@@ -1274,6 +1212,15 @@ mod tests {
             2 * DA_MAX_PREMIUM_BYTES + 1,
             DA_MAX_PREMIUM_BYTES
         ));
+    }
+
+    #[test]
+    fn a_long_form_does_not_overrun_the_stack() {
+        let snapshot =
+            BTreeMap::from([((UserMatch::Exact, "x".repeat(100_000)), "lemma".to_owned())]);
+        let ids = BTreeMap::from([("lemma", 0)]);
+        let (codec, _) = compile_table(Path::new("test-generation"), &snapshot, &ids).unwrap();
+        assert_ne!(codec, Codec::Da);
     }
 
     #[test]
@@ -1315,7 +1262,7 @@ mod tests {
                 (Codec::Map, map)
             };
             if !rows.is_empty() {
-                pruned_da |= !da_fits_budget(minimum_da_bytes(rows.len()), expected.1.len());
+                pruned_da |= !da_fits_budget(minimum_da_bytes(&rows), expected.1.len());
                 let da = DoubleArrayBuilder::build(&rows).unwrap();
                 if da.len() <= expected.1.len() * DA_SIZE_TOLERANCE
                     && da.len().saturating_sub(expected.1.len()) <= DA_MAX_PREMIUM_BYTES

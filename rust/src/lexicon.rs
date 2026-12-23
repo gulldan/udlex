@@ -191,10 +191,15 @@ pub mod table;
 #[cfg(feature = "train")]
 mod generation;
 
+#[cfg(feature = "train")]
+pub use catalog::is_manifested;
+#[cfg(feature = "python")]
+pub use catalog::languages_for;
 pub use catalog::{Language, catalog, languages, load};
 pub use layered::{LayeredLexicon, RuntimeLexicon};
 pub use metadata::{CandidateRecord, FileIntegrity, Meta, SelectionRecord};
 pub use runtime::{Embedded, Lexicon};
+pub use table::Bytes;
 
 #[cfg(feature = "train")]
 pub use generation::{Compiled, GenerationWriter, compile, prune, render_meta};
@@ -205,14 +210,16 @@ use codec::Codec;
 use metadata::validate_meta;
 #[cfg(feature = "train")]
 use runtime::fst_error;
-use runtime::{expected_file, map_verified_file, open_encoded};
+#[cfg(feature = "train")]
+pub use runtime::{GUESSER_FILE, NEIGHBOURS_FILE, file_integrity};
+use runtime::{expected_file, map_verified_file};
 #[cfg(feature = "train")]
 use runtime::{read_metadata, resolve_generation};
 #[cfg(feature = "train")]
 use table::build_phrase_table;
 
 #[cfg(feature = "train")]
-use runtime::{file_integrity, runtime_files};
+use runtime::runtime_files;
 #[cfg(feature = "train")]
 use table::{encode_key_into, line_offsets};
 

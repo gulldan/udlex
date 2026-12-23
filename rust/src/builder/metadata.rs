@@ -4,7 +4,9 @@ use std::path::Path;
 
 use super::{Built, Error, Result, Spec};
 use crate::format::{MAX_SUFFIX_LENGTH, SelectionEvidence};
-use crate::lexicon::{ENTITY_ENCODING, FORMAT_VERSION, render_meta};
+use crate::lexicon::{
+    ENTITY_ENCODING, FORMAT_VERSION, GUESSER_FILE, NEIGHBOURS_FILE, file_integrity, render_meta,
+};
 
 /// A finite float as a JSON value; the shares and accuracies this module
 /// writes are ratios in `[0, 1]`, so the `None` arm is unreachable.
@@ -110,10 +112,16 @@ pub(super) fn write_meta(
         "beats_baseline".into(),
         optional(built.beats_baseline, Into::into),
     );
-    meta.insert(
-        "selection".into(),
-        optional(built.selection.as_ref(), selection),
-    );
+    let receipt = built
+        .selection
+        .clone()
+        .and_then(|evidence| evidence.receipt(&built.variant));
+    // Readers up to 1.0.1 refuse a `selection` that proves another variant.
+    let (key, evidence) = match &built.selection {
+        Some(evidence) if receipt.is_none() => ("measured", Some(evidence)),
+        _ => ("selection", receipt.as_ref()),
+    };
+    meta.insert(key.into(), optional(evidence, selection));
     // Span conventions are written only when the applied acceptance policy
     // deviates from the fail-closed default, so an unmeasured lexicon's
     // metadata does not change shape.
@@ -137,6 +145,22 @@ pub(super) fn write_meta(
     }
     if spec.context_keys {
         meta.insert("context_keys".into(), true.into());
+    }
+
+    let mut models = serde_json::Map::new();
+    for name in [GUESSER_FILE, NEIGHBOURS_FILE] {
+        let path = destination.join(name);
+        if path.exists() {
+            let integrity = serde_json::to_value(file_integrity(&path)?);
+            let integrity = integrity.map_err(|source| Error::Io {
+                path,
+                source: source.into(),
+            })?;
+            models.insert(name.to_owned(), integrity);
+        }
+    }
+    if !models.is_empty() {
+        meta.insert("models".into(), models.into());
     }
 
     let path = destination.join("meta.json");

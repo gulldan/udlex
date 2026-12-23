@@ -10,8 +10,8 @@ authors:
   - given-names: Maksim
     family-names: Kleshchenok
     affiliation: Independent Researcher
-version: 1.0.1
-date-released: 2026-11-22
+version: 1.1.0
+date-released: 2026-12-23
 license: MIT
 repository-code: https://github.com/gulldan/udlex
 url: https://github.com/gulldan/udlex

@@ -72,7 +72,7 @@ impl StringTable {
     /// Writes the runtime index directly from the offsets already in memory.
     pub(super) fn write_index(&self, directory: &Path) -> Result<()> {
         let path = directory.join("strings.idx");
-        let temporary = tempfile::NamedTempFile::new_in(directory).map_err(|source| Error::Io {
+        let temporary = crate::secure_fs::temporary_in(directory).map_err(|source| Error::Io {
             path: path.clone(),
             source,
         })?;
@@ -382,7 +382,7 @@ fn rewrite_ids(path: &Path, remap: &[u32], packed_rule: bool) -> Result<()> {
         path: path.to_owned(),
         message: "source path has no parent".to_owned(),
     })?;
-    let temporary = tempfile::NamedTempFile::new_in(parent).map_err(|source| Error::Io {
+    let temporary = crate::secure_fs::temporary_in(parent).map_err(|source| Error::Io {
         path: path.to_owned(),
         source,
     })?;
@@ -530,10 +530,6 @@ fn open_reader(path: &Path) -> Result<(BufReader<File>, Metadata)> {
             OpenRegularError::NotRegular => Error::Invalid {
                 path: path.to_owned(),
                 message: "compiler inputs must be regular files, not symlinks".to_owned(),
-            },
-            OpenRegularError::Changed => Error::Invalid {
-                path: path.to_owned(),
-                message: "compiler input path changed while it was opened".to_owned(),
             },
         })
 }

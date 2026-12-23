@@ -5,17 +5,19 @@
 //! 1. optional isolated entity exact/lower tables;
 //! 2. corpus exact/lower tables;
 //! 3. an offline table merged from dictionaries and analysers;
-//! 4. the longest matching suffix rule — a guess for words never seen;
+//! 4. a guess for words never seen: by the learned guesser, or without one by the
+//!    longest matching suffix rule;
 //! 5. the token itself.
 //!
-//! Every stage is a lookup in a memory-mapped table.
+//! In a sentence the words beside an ambiguous one may then choose another of its
+//! lemmas. Everything is read from memory-mapped files.
 //!
 //! # Example
 //!
 //! ```no_run
 //! use udlex_rs::Lexicon;
 //!
-//! let lexicon = Lexicon::open("bundle/ru_taiga")?;
+//! let lexicon = Lexicon::open("bundle/rus")?;
 //! assert_eq!(lexicon.lemma("котами", false), "кот");
 //! # Ok::<(), udlex_rs::Error>(())
 //! ```
@@ -24,6 +26,14 @@
 //!
 //! * `infer` (default) — opening a bundle and answering from it.
 //! * `train` — learning a lexicon and compiling a bundle; enables `infer`.
+//! * `user-dictionary-write` — editing a user dictionary; enables `infer`.
+//! * `python` — the extension module of the Python package.
+//!
+//! # Speed
+//!
+//! The published speeds come from builds with `lto = true` and
+//! `codegen-units = 1`. With both in the release profile of your program a
+//! lookup takes about 0.84 of the time it takes with Cargo's defaults.
 //!
 //! The on-disk format constants live in [`format`](mod@crate::format), which
 //! both halves share.
@@ -31,13 +41,20 @@
 pub mod format;
 
 #[cfg(feature = "infer")]
+mod guesser;
+#[cfg(feature = "infer")]
 mod lexicon;
+mod neighbours;
 #[cfg(feature = "infer")]
 mod normalization;
 #[cfg(feature = "infer")]
 mod probe;
+#[cfg(kani)]
+mod proofs;
 #[cfg(feature = "infer")]
 mod rule;
+#[cfg(feature = "infer")]
+mod sections;
 #[cfg(feature = "infer")]
 mod secure_fs;
 #[cfg(feature = "infer")]

@@ -1,8 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::Read as _;
-use std::mem::MaybeUninit;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use yada::DoubleArray;
@@ -11,14 +10,18 @@ use super::codec::{Codec, table_codec};
 use super::metadata::{FileIntegrity, Meta, validate_meta};
 use super::table::build_phrase_table;
 use super::table::{
-    Bytes, CachedMap, Entities, Found, HybridHit, HybridTable, Strings, Table, Tables,
-    assemble_key, da_search, validate_tables,
+    Bytes, CachedMap, Found, HybridHit, HybridTable, Strings, Table, Tables, da_search_units,
+    has_footer, measure, validate_tables,
 };
 use super::{CURRENT, Error, GENERATIONS, IDENTITY, PHRASE_CODEC, Result};
+use crate::format::neighbours;
 use crate::format::{LookupTableKind, TokenCase};
+use crate::guesser::Guesser;
+use crate::neighbours::Neighbours;
+use crate::normalization::Casing;
 use crate::probe::{self, Options};
 use crate::rule::Rule;
-use crate::secure_fs::{MapVerifiedError, OpenRegularError, VerifiedMapping, valid_generation_id};
+use crate::secure_fs::{MapVerifiedError, OpenRegularError, valid_generation_id};
 
 /// A loaded lexicon, ready to answer lemma queries.
 pub struct Lexicon {
@@ -29,6 +32,8 @@ pub struct Lexicon {
     conventions: probe::SpanConventions,
     /// Answers to the questions the probe asks of the lexicon itself.
     constants: Constants,
+    guesser: Option<Guesser>,
+    neighbours: Option<Neighbours>,
 }
 
 /// What the probe asks about the lexicon rather than about the token,
@@ -36,7 +41,7 @@ pub struct Lexicon {
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // independent facts, not one state
 struct Constants {
-    casing: crate::normalization::Casing,
+    casing: Casing,
     max_suffix: usize,
     empty: bool,
     common_empty: bool,
@@ -48,7 +53,7 @@ impl Constants {
     /// Reads every one of them off the tables that were just opened.
     fn of(tables: &Tables, meta: &Meta) -> Self {
         Self {
-            casing: crate::normalization::Casing::for_language(&meta.iso639_3),
+            casing: Casing::for_language(&meta.iso639_3),
             // Metadata keeps the builder's bound even when no rules shipped.
             max_suffix: if tables.rules.is_some() {
                 meta.max_suffix
@@ -67,13 +72,20 @@ impl Constants {
 /// Metadata is a small control file, never a vocabulary payload.
 pub(super) const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Stack room for a rule key: one bucket byte and the suffix after it; a
-/// longer key spills to the heap.
-const RULE_KEY_BYTES: usize = 64;
+/// The file behind a path: package stores lay a dictionary out as links.
+fn linked_file(path: &Path) -> std::io::Result<Cow<'_, Path>> {
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        std::fs::canonicalize(path).map(Cow::Owned)
+    } else {
+        Ok(Cow::Borrowed(path))
+    }
+}
 
-/// Opens a regular file without following a final symlink.
+/// Opens the regular file a path leads to.
 fn open_regular(path: &Path) -> Result<File> {
-    crate::secure_fs::open_regular(path)
+    linked_file(path)
+        .map_err(OpenRegularError::Io)
+        .and_then(|file| crate::secure_fs::open_regular(&file))
         .map(|(file, _metadata)| file)
         .map_err(|error| match error {
             OpenRegularError::Io(source) => Error::Io {
@@ -82,11 +94,7 @@ fn open_regular(path: &Path) -> Result<File> {
             },
             OpenRegularError::NotRegular => Error::Invalid {
                 path: path.to_owned(),
-                message: "expected a regular file, not a symlink or special file".to_owned(),
-            },
-            OpenRegularError::Changed => Error::Invalid {
-                path: path.to_owned(),
-                message: "file path changed while it was opened".to_owned(),
+                message: "expected a regular file".to_owned(),
             },
         })
 }
@@ -142,14 +150,24 @@ pub(super) fn read_metadata(path: &Path) -> Result<String> {
 
 /// Authenticates and memory-maps the same regular-file descriptor.
 pub fn map_verified_file(path: &Path, expected: &FileIntegrity) -> Result<Bytes> {
+    map_checked_file(path, expected, |bytes, _| bytes)
+}
+
+fn map_checked_file<T>(
+    path: &Path,
+    expected: &FileIntegrity,
+    check: impl FnOnce(Bytes, &mut dyn Read) -> T,
+) -> Result<T> {
     let expected_integrity = crate::secure_fs::Integrity {
         size: expected.size,
         sha256: expected.sha256.clone(),
     };
-    crate::secure_fs::map_verified(path, &expected_integrity)
-        .map(|mapping| match mapping {
-            VerifiedMapping::Empty => Bytes::Static(&[]),
-            VerifiedMapping::Mapped(mapping) => Bytes::Mapped(mapping),
+    linked_file(path)
+        .map_err(|source| MapVerifiedError::Open(OpenRegularError::Io(source)))
+        .and_then(|file| {
+            crate::secure_fs::map_verified(&file, &expected_integrity, |mapping, content| {
+                check(mapping.map_or(Bytes::Static(&[]), Bytes::Mapped), content)
+            })
         })
         .map_err(|error| map_verified_error(path, expected, error))
 }
@@ -164,17 +182,11 @@ fn map_verified_error(path: &Path, expected: &FileIntegrity, error: MapVerifiedE
         },
         MapVerifiedError::Open(OpenRegularError::NotRegular) => Error::Invalid {
             path: path.to_owned(),
-            message: "expected a regular file, not a symlink or special file".to_owned(),
+            message: "expected a regular file".to_owned(),
         },
-        MapVerifiedError::Open(OpenRegularError::Changed) | MapVerifiedError::Changed => {
-            Error::Invalid {
-                path: path.to_owned(),
-                message: "file path or contents changed while it was read".to_owned(),
-            }
-        }
-        MapVerifiedError::LengthOverflow => Error::Integrity {
+        MapVerifiedError::Changed => Error::Invalid {
             path: path.to_owned(),
-            message: "file length overflowed u64 while hashing".to_owned(),
+            message: "file path or contents changed while it was read".to_owned(),
         },
         MapVerifiedError::Mismatch(observed) => Error::Integrity {
             path: path.to_owned(),
@@ -196,21 +208,24 @@ pub(super) struct LoadedMetadata {
     pub(super) meta: Meta,
 }
 
-/// Resolves a root's atomic `current` pointer without following symlinks.
+/// Resolves a root's atomic `current` pointer.
 pub(super) fn resolve_generation(root: &Path) -> Result<ResolvedGeneration> {
-    let metadata = std::fs::symlink_metadata(root).map_err(|source| Error::Io {
+    let metadata = std::fs::metadata(root).map_err(|source| Error::Io {
         path: root.to_owned(),
         source,
     })?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if !metadata.is_dir() {
         return Err(Error::Invalid {
             path: root.to_owned(),
-            message: "lexicon root must be a real directory, not a symlink".to_owned(),
+            message: "lexicon root must be a directory".to_owned(),
         });
     }
     let current = root.join(CURRENT);
     let current_meta = match std::fs::symlink_metadata(&current) {
-        Ok(metadata) => metadata,
+        Ok(_) => std::fs::metadata(&current).map_err(|source| Error::Io {
+            path: current.clone(),
+            source,
+        })?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(ResolvedGeneration {
                 root: root.to_owned(),
@@ -225,8 +240,7 @@ pub(super) fn resolve_generation(root: &Path) -> Result<ResolvedGeneration> {
             });
         }
     };
-    if current_meta.file_type().is_symlink() || !current_meta.is_file() || current_meta.len() > 129
-    {
+    if !current_meta.is_file() || current_meta.len() > 129 {
         return Err(Error::Invalid {
             path: current,
             message: "current must be a regular text file no larger than 129 bytes".to_owned(),
@@ -237,20 +251,21 @@ pub(super) fn resolve_generation(root: &Path) -> Result<ResolvedGeneration> {
     if !valid_generation_id(generation) || raw.trim() != generation {
         return Err(Error::Invalid {
             path: current,
-            message: format!("invalid generation identifier {raw:?}"),
+            // Not shown: behind a link the text may belong to a stranger.
+            message: "invalid generation identifier".to_owned(),
         });
     }
     let generations = root.join(GENERATIONS);
     let directory = generations.join(generation);
     for path in [&generations, &directory] {
-        let metadata = std::fs::symlink_metadata(path).map_err(|source| Error::Io {
+        let metadata = std::fs::metadata(path).map_err(|source| Error::Io {
             path: path.clone(),
             source,
         })?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        if !metadata.is_dir() {
             return Err(Error::Invalid {
                 path: path.clone(),
-                message: "generation path must be a real directory".to_owned(),
+                message: "generation path must be a directory".to_owned(),
             });
         }
     }
@@ -272,7 +287,10 @@ pub(super) fn load_metadata(root: &Path) -> Result<LoadedMetadata> {
         })?;
     validate_meta(&meta, &meta_path, resolved.generation.as_deref())?;
     if resolved.generation.is_some()
-        && resolved.root.file_name().and_then(|name| name.to_str()) != Some(&meta.name)
+        && resolved
+            .root
+            .file_name()
+            .is_some_and(|name| name != meta.name.as_str())
     {
         return Err(Error::Invalid {
             path: resolved.root,
@@ -287,7 +305,7 @@ pub(super) fn load_metadata(root: &Path) -> Result<LoadedMetadata> {
 
 /// Streams one file through SHA-256 without materialising it.
 #[cfg(feature = "train")]
-pub(super) fn file_integrity(path: &Path) -> Result<FileIntegrity> {
+pub fn file_integrity(path: &Path) -> Result<FileIntegrity> {
     crate::secure_fs::file_integrity(path)
         .map(|observed| FileIntegrity {
             size: observed.size,
@@ -366,29 +384,45 @@ pub fn fst_error(path: &Path, source: fst::Error) -> Error {
     }
 }
 
+/// Opens an automaton, refusing one that would panic or answer for a key it
+/// does not count.
+fn open_automaton(path: &Path, bytes: Bytes) -> Result<fst::raw::Fst<Bytes>> {
+    let refuse = |message: String| {
+        Err(Error::Invalid {
+            path: path.to_owned(),
+            message,
+        })
+    };
+    if !has_footer(&bytes) {
+        return refuse("automaton has an unknown version or a malformed footer".to_owned());
+    }
+    let fsa = fst::raw::Fst::new(bytes).map_err(|source| fst_error(path, source))?;
+    fsa.verify().map_err(|source| fst_error(path, source))?;
+    match measure(&fsa) {
+        Some((keys, _)) if keys == fsa.len() => Ok(fsa),
+        Some((keys, _)) => refuse(format!(
+            "automaton has {keys} keys and declares {}",
+            fsa.len()
+        )),
+        None => refuse("automaton has a malformed node".to_owned()),
+    }
+}
+
 /// Wraps bytes as a table under the given codec.
 pub fn open_encoded(path: &Path, codec: Codec, bytes: Bytes) -> Result<Table> {
     match codec {
         Codec::Da => open_trie(path, bytes).map(Table::Da),
-        Codec::Map => {
-            let map = fst::Map::new(bytes).map_err(|source| fst_error(path, source))?;
-            map.as_fst()
-                .verify()
-                .map_err(|source| fst_error(path, source))?;
-            Ok(Table::Map(CachedMap::new(map)))
-        }
-        Codec::Inline => {
-            let fsa = fst::raw::Fst::new(bytes).map_err(|source| fst_error(path, source))?;
-            fsa.verify().map_err(|source| fst_error(path, source))?;
-            Ok(Table::Inline(fsa))
-        }
-        Codec::Hybrid => HybridTable::open(bytes)
-            .map(Table::Hybrid)
-            .map_err(|message| Error::Invalid {
-                path: path.to_owned(),
-                message,
-            }),
+        Codec::Map => open_automaton(path, bytes).map(|fsa| Table::Map(CachedMap::new(fsa.into()))),
+        Codec::Inline => open_automaton(path, bytes).map(Table::Inline),
+        Codec::Hybrid => wrap_hybrid(path, HybridTable::open(bytes)),
     }
+}
+
+fn wrap_hybrid(path: &Path, opened: std::result::Result<HybridTable, String>) -> Result<Table> {
+    opened.map(Table::Hybrid).map_err(|message| Error::Invalid {
+        path: path.to_owned(),
+        message,
+    })
 }
 
 /// Loads one lookup table from the bundle directory, under the codec the
@@ -407,51 +441,19 @@ fn open_table(directory: &Path, table: LookupTableKind, meta: &Meta) -> Result<O
             path: path.clone(),
             message: "runtime file name is not valid UTF-8".to_owned(),
         })?;
-    let bytes = map_verified_file(&path, expected_file(directory, meta, file_name)?)?;
-    open_encoded(&path, codec, bytes).map(Some)
-}
-
-/// Names the entity table's file without reading a byte of it.
-///
-/// Only presence and length are checked here; the digest and mapping wait
-/// for the first entity or span query.
-fn plan_entities(directory: &Path, meta: &Meta) -> Result<Entities> {
-    let name = LookupTableKind::Entities.name();
-    let declared = meta.entries.get(name).copied().unwrap_or(0);
-    if declared == 0 {
-        return Ok(Entities::default());
-    }
-    let codec = table_codec(&meta.codecs, directory, name)?;
-    let path = codec.file(directory, name);
-    let file_name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| Error::Integrity {
-            path: path.clone(),
-            message: "runtime file name is not valid UTF-8".to_owned(),
-        })?;
-    let expected = expected_file(directory, meta, file_name)?.clone();
-    let observed = std::fs::symlink_metadata(&path).map_err(|source| Error::Io {
-        path: path.clone(),
-        source,
-    })?;
-    if observed.file_type().is_symlink() || !observed.is_file() || observed.len() != expected.size {
-        return Err(Error::Integrity {
-            path: path.clone(),
-            message: format!(
-                "expected a regular file of {} bytes, found {}",
-                expected.size,
-                observed.len()
-            ),
-        });
-    }
-    Ok(Entities::deferred(path, codec, expected, declared))
+    let expected = expected_file(directory, meta, file_name)?;
+    let table = if codec == Codec::Hybrid {
+        wrap_hybrid(
+            &path,
+            map_checked_file(&path, expected, HybridTable::open_read)?,
+        )
+    } else {
+        open_encoded(&path, codec, map_verified_file(&path, expected)?)
+    };
+    table.map(Some)
 }
 
 /// Loads the phrase-pattern table, which is always the inline acceptor.
-///
-/// Read eagerly: it is tens of kilobytes, and the span path then reads a
-/// plain `Option` instead of a lazy cell.
 fn open_phrases(directory: &Path, meta: &Meta) -> Result<Option<Table>> {
     if meta.entries.get("phrases").copied().unwrap_or(0) == 0 {
         return Ok(None);
@@ -472,6 +474,29 @@ fn open_rules(directory: &Path, meta: &Meta) -> Result<Option<DoubleArray<Bytes>
     open_trie(&path, bytes).map(Some)
 }
 
+/// The model file that guesses for unknown words.
+pub const GUESSER_FILE: &str = "guesser.bin";
+/// The model file that chooses between lemmas by the neighbouring words.
+pub const NEIGHBOURS_FILE: &str = "neighbours.bin";
+
+/// Loads one model of a lexicon that has it.
+fn open_model<T>(
+    directory: &Path,
+    meta: &Meta,
+    name: &str,
+    open: impl FnOnce(Bytes) -> Option<T>,
+) -> Result<Option<T>> {
+    let Some(expected) = meta.models.get(name) else {
+        return Ok(None);
+    };
+    let path = directory.join(name);
+    let bytes = map_verified_file(&path, expected)?;
+    open(bytes).map(Some).ok_or_else(|| Error::Invalid {
+        path,
+        message: "malformed model".to_owned(),
+    })
+}
+
 /// Wraps embedded bytes as a table.
 fn embedded_table(
     table: LookupTableKind,
@@ -488,29 +513,35 @@ fn embedded_table(
 
 /// A lexicon compiled into the binary rather than read from disk.
 ///
-/// Build one with `include_bytes!` and `include_str!` over a single bundle
-/// directory, and the result needs no files at run time at all. Tables a
-/// language does not have are `None`. Each lookup table's file name carries
-/// its codec — `.da`, `.map`, `.inline` or `.hybrid` — as recorded under `codecs` in the
-/// bundle's `meta.json`; include whichever file the compiled bundle holds:
+/// Build one with `include_bytes!` and `include_str!` over the generation that
+/// a lexicon's `current` file names, and the result needs no files at run time
+/// at all. A table the language does not have is `None`; one it has must be
+/// given. The file name of a lookup table carries its codec (`.da`, `.map`,
+/// `.inline` or `.hybrid`), as recorded under `codecs` in `meta.json`:
 ///
-/// ```ignore
+/// ```no_run
+/// # macro_rules! include_bytes { ($path:literal) => { b"" } }
+/// # macro_rules! include_str { ($path:literal) => { "" } }
 /// use udlex_rs::{Embedded, Lexicon};
 ///
 /// const RUSSIAN: Embedded = Embedded {
-///     exact: Some(include_bytes!("../bundle/ru_taiga/exact.da")),
-///     lower: Some(include_bytes!("../bundle/ru_taiga/lower.da")),
-///     external: Some(include_bytes!("../bundle/ru_taiga/external.map")),
-///     entities: None,
-///     rules: Some(include_bytes!("../bundle/ru_taiga/rules.da")),
-///     rule_values: Some(include_bytes!("../bundle/ru_taiga/rules.values")),
-///     strings: include_str!("../bundle/ru_taiga/strings.txt"),
-///     meta: include_str!("../bundle/ru_taiga/meta.json"),
+///     exact: Some(include_bytes!("../bundle/rus/.generations/<id>/exact.hybrid")),
+///     lower: Some(include_bytes!("../bundle/rus/.generations/<id>/lower.hybrid")),
+///     external: Some(include_bytes!("../bundle/rus/.generations/<id>/external.hybrid")),
+///     entities: Some(include_bytes!("../bundle/rus/.generations/<id>/entities.da")),
+///     phrases: None,
+///     rules: None,
+///     rule_values: None,
+///     strings: include_str!("../bundle/rus/.generations/<id>/strings.txt"),
+///     meta: include_str!("../bundle/rus/.generations/<id>/meta.json"),
 /// };
 ///
 /// let lexicon = Lexicon::embedded(RUSSIAN)?;
 /// # Ok::<(), udlex_rs::Error>(())
 /// ```
+///
+/// The learned models stay behind: an embedded lexicon guesses by its rules and
+/// looks at no neighbours.
 #[derive(Debug, Clone, Copy)]
 pub struct Embedded {
     /// Contents of the compiled `exact` table.
@@ -549,6 +580,10 @@ impl std::fmt::Debug for Lexicon {
 impl Lexicon {
     /// Opens a compiled lexicon directory.
     ///
+    /// The tables are memory-mapped. Their files may be replaced or deleted
+    /// while the lexicon lives, but writing into one or truncating it is
+    /// undefined behaviour, as with any mapping.
+    ///
     /// # Errors
     ///
     /// Returns an error when a table is unreadable or written by an
@@ -572,7 +607,7 @@ impl Lexicon {
             exact: open_table(directory, LookupTableKind::Exact, &meta)?,
             lower: open_table(directory, LookupTableKind::Lower, &meta)?,
             external: open_table(directory, LookupTableKind::External, &meta)?,
-            entities: plan_entities(directory, &meta)?,
+            entities: open_table(directory, LookupTableKind::Entities, &meta)?,
             phrases: open_phrases(directory, &meta)?,
             rules: open_rules(directory, &meta)?,
             rule_values: if meta.entries.get("rules").copied().unwrap_or(0) == 0 {
@@ -594,8 +629,13 @@ impl Lexicon {
 
         let strings = Strings::open(directory, &meta)?;
         validate_tables(directory, &tables, &strings, &meta)?;
+        let constants = Constants::of(&tables, &meta);
         Ok(Self {
-            constants: Constants::of(&tables, &meta),
+            guesser: open_model(directory, &meta, GUESSER_FILE, |bytes| {
+                Guesser::open(bytes, constants.casing)
+            })?,
+            neighbours: open_model(directory, &meta, NEIGHBOURS_FILE, Neighbours::open)?,
+            constants,
             tables,
             strings,
             conventions: meta.span_conventions(),
@@ -620,9 +660,7 @@ impl Lexicon {
             exact: embedded_table(LookupTableKind::Exact, source.exact, &meta)?,
             lower: embedded_table(LookupTableKind::Lower, source.lower, &meta)?,
             external: embedded_table(LookupTableKind::External, source.external, &meta)?,
-            // Embedded bytes need no deferred authentication.
-            entities: embedded_table(LookupTableKind::Entities, source.entities, &meta)?
-                .map_or_else(Entities::default, Entities::ready),
+            entities: embedded_table(LookupTableKind::Entities, source.entities, &meta)?,
             phrases: source
                 .phrases
                 .map(|bytes| {
@@ -642,6 +680,8 @@ impl Lexicon {
         let strings = Strings::from_static(source.strings)?;
         validate_tables(Path::new("<embedded>"), &tables, &strings, &meta)?;
         Ok(Self {
+            guesser: None,
+            neighbours: None,
             constants: Constants::of(&tables, &meta),
             tables,
             strings,
@@ -656,36 +696,20 @@ impl Lexicon {
         self.conventions
     }
 
-    /// Authenticates the isolated entity table now.
-    ///
-    /// [`Lexicon::open`] defers it. Call this before any entity or span query
-    /// whose failure must be visible: the probes cannot report errors and read
-    /// a broken table as empty. Failures are not memoised.
+    /// Kept for callers of the versions that opened the entity table on first
+    /// use; [`Lexicon::open`] now authenticates it with the other tables.
     ///
     /// # Errors
     ///
-    /// Returns the integrity, codec or count error the entity table carries.
-    pub fn ensure_entities(&self) -> Result<()> {
-        self.tables.entities.get().map(|_| ())
+    /// Never.
+    pub const fn ensure_entities(&self) -> Result<()> {
+        Ok(())
     }
 
-    /// Whether an entity or span query can proceed without opening anything;
-    /// cheap enough to guard [`Lexicon::ensure_entities`] per call.
+    /// Always true; see [`Lexicon::ensure_entities`].
     #[must_use]
-    pub fn entities_ready(&self) -> bool {
-        self.tables.entities.is_ready()
-    }
-
-    /// Opens the entity table if these options can reach it, ignoring failure.
-    ///
-    /// Kept outside the probe, whose inlining it would break (see [`Entities`]);
-    /// [`Lexicon::ensure_entities`] reports a damaged table.
-    #[inline]
-    pub(crate) fn prime_entities(&self, options: Options) {
-        if (options.use_entities || options.use_entities_lower) && !self.tables.entities.is_ready()
-        {
-            self.tables.entities.prime();
-        }
+    pub const fn entities_ready(&self) -> bool {
+        true
     }
 
     /// Overrides the metadata's span conventions, for measuring a candidate.
@@ -812,7 +836,6 @@ impl Lexicon {
         sentence_initial: bool,
         options: Options,
     ) -> Cow<'a, str> {
-        self.prime_entities(options);
         let mut answer = probe::lemma_with_info_stamped(self, token, sentence_initial, options);
         probe::recase_surface(&mut answer, token, sentence_initial, self.constants.casing);
         answer.lemma
@@ -838,19 +861,6 @@ impl Lexicon {
         if self.constants.surface_case {
             return self.lemma_recased(token, sentence_initial, options);
         }
-        self.lemma_with_plain(token, sentence_initial, options)
-    }
-
-    /// [`Lexicon::lemma_with`] without the stamp check, for batch loops that
-    /// check it once.
-    #[inline]
-    pub(crate) fn lemma_with_plain<'a>(
-        &'a self,
-        token: &'a str,
-        sentence_initial: bool,
-        options: Options,
-    ) -> Cow<'a, str> {
-        self.prime_entities(options);
         probe::lemma(self, token, sentence_initial, options)
     }
 
@@ -862,7 +872,6 @@ impl Lexicon {
         sentence_initial: bool,
         options: Options,
     ) -> probe::Answer<'a> {
-        self.prime_entities(options);
         let answer = probe::lemma_with_info(self, token, sentence_initial, options);
         if self.constants.surface_case {
             return self.recased(answer, token, sentence_initial);
@@ -883,10 +892,6 @@ impl Lexicon {
         sentence_initial: bool,
         options: Options,
     ) -> probe::Answer<'a> {
-        // The span probe always asks the entity table.
-        if !options.protected && !self.tables.entities.is_ready() {
-            self.tables.entities.prime();
-        }
         probe::span_lemma_with_info(self, span, tokens, separators, sentence_initial, options)
     }
 
@@ -918,28 +923,92 @@ impl Lexicon {
     #[must_use]
     pub fn knows_with(&self, token: &str, sentence_initial: bool, mut options: Options) -> bool {
         options.use_rules = false;
-        self.prime_entities(options);
         probe::answered(self, token, sentence_initial, options)
     }
 
     /// Lemmatises a whole sentence, tracking which token opens it.
+    ///
+    /// Where the lexicon has learned to, the neighbouring words choose between
+    /// the lemmas of an ambiguous one; [`Lexicon::lemma`] gives the usual lemma.
     #[must_use]
     pub fn lemmatize<'a>(&'a self, tokens: &[&'a str]) -> Vec<Cow<'a, str>> {
-        // Resolve the token case convention once for the whole sentence.
-        if self.constants.surface_case {
-            return self.lemmatize_recased(tokens);
+        let row = |index| (index == 0, Options::default());
+        let mut lemmas = self.lemmatize_with(tokens, row);
+        self.choose_beside(
+            tokens,
+            |index| index == 0,
+            |index, token| self.lemma_with_info(token, index == 0, Options::default()),
+            |index, answer| put(&mut lemmas, index, answer.lemma),
+        );
+        lemmas
+    }
+
+    /// Whether the lexicon has learned to choose between lemmas by neighbours.
+    #[must_use]
+    pub const fn has_neighbours(&self) -> bool {
+        self.neighbours.is_some()
+    }
+
+    /// Calls `put` with every answer of a batch that its neighbours change. `ask`
+    /// gives the answer without them.
+    pub(crate) fn choose_beside<'a>(
+        &'a self,
+        tokens: &[&'a str],
+        opens: impl Fn(usize) -> bool,
+        ask: impl Fn(usize, &'a str) -> probe::Answer<'a>,
+        mut put: impl FnMut(usize, probe::Answer<'a>),
+    ) {
+        if self.neighbours.is_none() {
+            return;
         }
-        let options = Options::default();
-        self.prime_entities(options);
-        probe::lemmas(self, tokens)
+        for (index, token) in tokens.iter().enumerate() {
+            let beside = || neighbours(tokens, index, &opens);
+            if let Some(lemma) = probe::chosen_beside(self, token, beside) {
+                let answer = ask(index, token);
+                put(index, self.replaced(answer, lemma, token, opens(index)));
+            }
+        }
+    }
+
+    fn replaced<'a>(
+        &self,
+        answer: probe::Answer<'a>,
+        lemma: &'a str,
+        token: &str,
+        sentence_initial: bool,
+    ) -> probe::Answer<'a> {
+        let casing = self.constants.surface_case.then_some(self.constants.casing);
+        probe::replaced(answer, lemma, token, sentence_initial, casing)
+    }
+
+    /// The lemma of each token by itself, with the sentence start and the options
+    /// of each row.
+    #[inline]
+    pub(crate) fn lemmatize_with<'a>(
+        &'a self,
+        tokens: &[&'a str],
+        row: impl Fn(usize) -> (bool, Options),
+    ) -> Vec<Cow<'a, str>> {
+        // Resolve the token case convention once for the whole batch.
+        if self.constants.surface_case {
+            return self.lemmatize_recased(tokens, row);
+        }
+        probe::lemmas(self, &probe::NoUser, tokens, row)
     }
 
     #[inline(never)]
-    fn lemmatize_recased<'a>(&'a self, tokens: &[&'a str]) -> Vec<Cow<'a, str>> {
+    fn lemmatize_recased<'a>(
+        &'a self,
+        tokens: &[&'a str],
+        row: impl Fn(usize) -> (bool, Options),
+    ) -> Vec<Cow<'a, str>> {
         tokens
             .iter()
             .enumerate()
-            .map(|(index, token)| self.lemma_recased(token, index == 0, Options::default()))
+            .map(|(index, token)| {
+                let (sentence_initial, options) = row(index);
+                self.lemma_recased(token, sentence_initial, options)
+            })
             .collect()
     }
 
@@ -947,11 +1016,7 @@ impl Lexicon {
     /// first token is sentence-initial.
     #[must_use]
     pub fn lemmatize_with_info<'a>(&'a self, tokens: &[&'a str]) -> Vec<probe::Answer<'a>> {
-        tokens
-            .iter()
-            .enumerate()
-            .map(|(index, token)| self.lemma_with_info(token, index == 0, Options::default()))
-            .collect()
+        self.lemmatize_in_context(tokens, None, self.has_neighbours())
     }
 
     /// [`Lexicon::lemma_with_info`] with what the caller knows of the
@@ -968,39 +1033,65 @@ impl Lexicon {
         previous: Option<&str>,
         next: Option<&str>,
     ) -> probe::Answer<'a> {
-        self.prime_entities(options);
         let mut answer = probe::lemma_with_info_contextual(self, token, sentence_initial, options);
         if self.constants.surface_case {
             answer = self.recased(answer, token, sentence_initial);
         }
-        probe::in_context(self, answer, token, upos, previous, next)
+        let answer = probe::in_context(self, answer, token, upos, previous, next);
+        self.answer_beside(answer, token, sentence_initial, previous, next)
+    }
+
+    /// The answer that the words beside a token leave or change.
+    pub(crate) fn answer_beside<'a>(
+        &'a self,
+        answer: probe::Answer<'a>,
+        token: &str,
+        sentence_initial: bool,
+        previous: Option<&str>,
+        next: Option<&str>,
+    ) -> probe::Answer<'a> {
+        if previous.or(next).is_none() {
+            return answer;
+        }
+        let beside = || (previous.unwrap_or_default(), next.unwrap_or_default());
+        match probe::chosen_beside(self, token, beside) {
+            Some(lemma) => self.replaced(answer, lemma, token, sentence_initial),
+            None => answer,
+        }
     }
 
     /// [`Lexicon::lemmatize_with_info`] with context: one `upos` tag per
-    /// token (a missing one skips its key) and, with `neighbours`, the keys
-    /// of the previous and next word.
+    /// token (a missing one skips its key) and, with `beside`, what the
+    /// previous and the next word say.
     #[must_use]
     pub fn lemmatize_in_context<'a>(
         &'a self,
         tokens: &[&'a str],
         upos: Option<&[&str]>,
-        neighbours: bool,
+        beside: bool,
     ) -> Vec<probe::Answer<'a>> {
         tokens
             .iter()
             .enumerate()
             .map(|(index, token)| {
-                let (previous, next) = crate::format::neighbours(tokens, index, |at| at == 0);
+                let (previous, next) = neighbours(tokens, index, |at| at == 0);
                 self.lemma_in_context(
                     token,
                     index == 0,
                     Options::default(),
                     upos.and_then(|tags| tags.get(index).copied()),
-                    neighbours.then_some(previous),
-                    neighbours.then_some(next),
+                    beside.then_some(previous),
+                    beside.then_some(next),
                 )
             })
             .collect()
+    }
+}
+
+/// Puts a changed lemma in its place.
+pub fn put<'a>(lemmas: &mut [Cow<'a, str>], index: usize, lemma: Cow<'a, str>) {
+    if let Some(place) = lemmas.get_mut(index) {
+        *place = lemma;
     }
 }
 
@@ -1022,25 +1113,31 @@ impl probe::Tables for Lexicon {
         self.resolve(self.tables.external.as_ref()?.get(key)?)
     }
 
-    /// Reads the entity table, which by then is open or is not there.
-    ///
-    /// `#[inline(never)]` is measured: inlining the lazy cell into the generic
-    /// probe cost `ru_taiga` 8 % of token throughput.
+    /// Not inlined: few tokens ask for it, and in the generic probe it once
+    /// cost `ru_taiga` 8 % of token throughput.
     #[inline(never)]
     fn entities(&self, key: &str) -> Option<Cow<'_, str>> {
-        let table = self.tables.entities.for_probe()?;
+        let table = self.tables.entities.as_ref()?;
         self.resolve(table.get_prefixed(b'0', key)?)
     }
 
     /// Not inlined, as `entities`.
     #[inline(never)]
     fn entities_lower(&self, key: &str) -> Option<Cow<'_, str>> {
-        let table = self.tables.entities.for_probe()?;
+        let table = self.tables.entities.as_ref()?;
         self.resolve(table.get_prefixed(b'1', key)?)
     }
 
     fn has_phrases(&self) -> bool {
         self.constants.has_phrases
+    }
+
+    fn guesser(&self) -> Option<&Guesser> {
+        self.guesser.as_ref()
+    }
+
+    fn neighbours(&self) -> Option<&Neighbours> {
+        self.neighbours.as_ref()
     }
 
     /// Reads the phrase table; not inlined, as `entities`.
@@ -1049,24 +1146,9 @@ impl probe::Tables for Lexicon {
         self.resolve(self.tables.phrases.as_ref()?.get(key)?)
     }
 
-    /// The key is `[bucket, suffix...]` in an unzeroed stack buffer:
-    /// `assemble_key` writes every byte the walk reads.
     fn rule(&self, bucket: u8, suffix: &str) -> Option<(Rule, Cow<'_, str>)> {
         let rules = self.tables.rules.as_ref()?;
-        let mut stack = [MaybeUninit::<u8>::uninit(); RULE_KEY_BYTES];
-        let mut spill: Vec<u8>;
-        // `map_or_else` cannot borrow a local that one arm creates.
-        #[allow(clippy::option_if_let_else)]
-        let key: &[u8] = if let Some(room) = assemble_key(bucket, suffix.as_bytes(), &mut stack) {
-            room
-        } else {
-            spill = Vec::with_capacity(suffix.len().saturating_add(1));
-            spill.push(bucket);
-            spill.extend_from_slice(suffix.as_bytes());
-            &spill
-        };
-
-        let index = da_search(rules, key)?;
+        let index = da_search_units(&rules.0, Some(bucket), suffix.as_bytes())?;
         let rule = self.tables.rule(index)?;
         let add = Cow::Borrowed(self.string(rule.add)?);
         Some((rule, add))
@@ -1085,7 +1167,7 @@ impl probe::Tables for Lexicon {
         self.constants.max_suffix
     }
 
-    fn casing(&self) -> crate::normalization::Casing {
+    fn casing(&self) -> Casing {
         self.constants.casing
     }
 

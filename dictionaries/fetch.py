@@ -14,6 +14,7 @@ import shutil
 import sys
 import time
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
@@ -36,10 +37,16 @@ def download(url: str, target: Path) -> str | None:
             ):
                 shutil.copyfileobj(response, out, 1 << 20)
                 modified = response.headers.get("Last-Modified")
+                size = response.headers.get("Content-Length")
+                # A connection closed early ends the copy without an error.
+                if size and out.tell() != int(size):
+                    msg = f"connection closed after {out.tell()} of {size} bytes"
+                    raise OSError(msg)  # noqa: TRY301 - retried below
             partial.replace(target)
-        except OSError as error:
+        except (OSError, HTTPException) as error:
             if attempt == 4:
-                raise
+                msg = f"{url}: {error}"
+                raise OSError(msg) from error
             print(f"retry {url}: {error}", file=sys.stderr, flush=True)
             time.sleep(5 * 3**attempt)
         else:

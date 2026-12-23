@@ -20,9 +20,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-# Четырёх наблюдений хватает, чтобы суффиксное правило было выучено, и все
-# четыре — с заглавной: правила разложены по регистровым корзинам, а проверяем
-# мы их на упоминании с заглавной.
+# Четырёх наблюдений одного окончания хватает, чтобы суффиксное правило было
+# выучено, и все четыре — с заглавной: правила разложены по регистровым
+# корзинам, а проверяем мы их на упоминании с заглавной.
 NAMES = {
     "Пушкина": "Пушкин",
     "Гагарина": "Гагарин",
@@ -110,7 +110,7 @@ def test_the_string_entry_and_the_token_entry_answer_identically(
     for surface, tokens, gaps in [
         ("Ленинградские области", ["Ленинградские", "области"], [" "]),
         ("Пушкина", ["Пушкина"], []),
-        ("Уварова", ["Уварова"], []),
+        ("Щедрина", ["Щедрина"], []),
         ("Ленинградские  области", ["Ленинградские", "области"], ["  "]),
     ]:
         by_text = lexicon.lemma_span(surface, info=True)
@@ -155,15 +155,15 @@ def test_one_word_string_behaves_exactly_like_a_one_word_span(
     assert (known.lemma, known.source) == ("Пушкин", udlex.Source.EXACT)
     external = lexicon.lemma_span("Ладоге", info=True)
     assert (external.lemma, external.source) == ("Ладога", udlex.Source.EXTERNAL)
-    guessed = lexicon.lemma_span("Уварова", info=True)
+    guessed = lexicon.lemma_span("Щедрина", info=True)
     assert (guessed.lemma, guessed.source, guessed.source.is_known()) == (
-        "Уваров",
+        "Щедрин",
         udlex.Source.RULE,
         False,
     )
 
     # Узкий entity-профиль на тех же словах не умеет ничего из этого.
-    for surface in ["Пушкина", "Ладоге", "Уварова"]:
+    for surface in ["Пушкина", "Ладоге", "Щедрина"]:
         assert lexicon.lemma(surface, entity=True) == surface
 
 
@@ -220,6 +220,11 @@ def test_degenerate_surfaces_raise_instead_of_being_trimmed(tmp_path: Path) -> N
             lexicon.lemma_span(surface)
         with pytest.raises(ValueError, match="leading or trailing whitespace"):
             lexicon.lemma_span(surface, info=True)
+    for tokens in ([" Пушкина"], ["Пушкина "], ["Ленинградские", "области", ""]):
+        with pytest.raises(ValueError, match="leading or trailing whitespace"):
+            lexicon.lemma_span(tokens)
+    with pytest.raises(ValueError, match="whitespace only"):
+        lexicon.lemma_span([" "])
 
 
 def test_protection_returns_the_surface_without_any_lookup(tmp_path: Path) -> None:

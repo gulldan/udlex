@@ -2,12 +2,12 @@ use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use crate::format::{BundleVariant, SelectionSample, SpanCase, SpanMultiword, TokenCase};
+use crate::format::{BundleVariant, SelectionSample};
 use crate::{builder, train};
 
-use super::support::build_error;
+use super::support::{build_error, parse_span_case, parse_span_multiword, parse_token_case};
 
 /// The tables a build learned, kept opaque on the Rust side so they never
 /// cross the boundary per scored configuration.
@@ -40,6 +40,9 @@ impl Tables {
     }
 
     /// Case bucket and suffix, to `(cut, add, case, confidence)`.
+    ///
+    /// Buckets from `3` on hold further rules of the same suffix, three buckets
+    /// to a rank.
     fn rules(&self, py: Python<'_>) -> Vec<(String, (usize, String, u8, f64))> {
         py.detach(|| {
             self.inner
@@ -119,7 +122,10 @@ fn pairs(map: &indexmap::IndexMap<String, String>) -> Vec<(String, String)> {
 /// Resolves a variant name, refusing anything the lattice does not define.
 fn variant_by_name(name: &str) -> PyResult<train::Variant> {
     train::Variant::parse(name).ok_or_else(|| {
-        pyo3::exceptions::PyValueError::new_err(format!("нет конфигурации {name:?}"))
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "variant must be \"full\", \"lookup\", \"rules\", \"corpus\" or \"identity\", \
+             got {name:?}"
+        ))
     })
 }
 
@@ -180,8 +186,7 @@ impl Outcome {
         &self.inner.variant
     }
 
-    /// Which independent split chose that variant: ``"dev"``,
-    /// form-disjoint ``"train-cv"``, or ``None``.
+    /// ``"dev"`` when a development split chose that variant, else ``None``.
     #[getter]
     const fn selected_on(&self) -> Option<&'static str> {
         self.inner.selected_on
@@ -224,10 +229,10 @@ impl Outcome {
         self.inner.beats_baseline
     }
 
-    /// The lattice receipt behind ``variant``, mirroring the ``selection``
-    /// block of ``meta.json``: sample name, token counts, and per-candidate
-    /// rows with both profiles and the pairwise ``rivals`` counters, or
-    /// ``None`` when no independent selection was possible.
+    /// What the dev split measured: sample name, token counts, and
+    /// per-candidate rows with both profiles and the pairwise ``rivals``
+    /// counters, or ``None`` without such a split. ``meta.json`` stores it as
+    /// ``selection`` when that proves ``variant``, else as ``measured``.
     ///
     /// # Errors
     ///
@@ -286,20 +291,20 @@ impl Outcome {
 }
 
 fn expected_input_map(
-    rows: Vec<(String, u64, String)>,
+    rows: Vec<(PathBuf, u64, String)>,
 ) -> PyResult<BTreeMap<PathBuf, crate::lexicon::FileIntegrity>> {
     let mut expected = BTreeMap::new();
-    for (raw_path, size, sha256) in rows {
+    for (path, size, sha256) in rows {
         if sha256.len() != 64
             || sha256
                 .bytes()
                 .any(|byte| !matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "expected input {raw_path:?} has a malformed SHA-256 digest"
+                "expected input {} has a malformed SHA-256 digest",
+                path.display()
             )));
         }
-        let path = PathBuf::from(raw_path);
         if expected
             .insert(path.clone(), crate::lexicon::FileIntegrity { size, sha256 })
             .is_some()
@@ -444,8 +449,11 @@ pub(super) fn score(
 ///         already minus the excluded ones. The final flag is true only
 ///         after manifest-backed table validation.
 ///     `entities`: Isolated entity sources with mandatory
-///         ``surface<TAB>lemma<TAB>semantics`` rows.
-///     `name`: The lexicon identifier, normally a treebank code.
+///         ``surface<TAB>lemma<TAB>semantics`` rows, where semantics is
+///         ``inflection`` for a form of the name or ``identity`` for a name
+///         that stays as written.
+///     `name`: The lexicon identifier, normally a treebank code; also the
+///         last component of `destination`.
 ///     `language`: Human-readable language name.
 ///     `iso639_3`: ISO 639-3 code.
 ///     `publish`: Whether to switch ``current`` immediately. The bundle
@@ -462,7 +470,7 @@ pub(super) fn score(
     span_case = None, span_multiword = None, phrases = Vec::new(),
     proper_noun_threshold = None, entity_lower = false, compound_marker = None,
     token_case = None,
-    lemma_adapter = false, context_keys = false
+    lemma_adapter = false, context_keys = false, guesser = false
 ))]
 #[allow(
     clippy::too_many_arguments,
@@ -471,16 +479,16 @@ pub(super) fn score(
 )]
 pub(super) fn build_lexicon(
     py: Python<'_>,
-    destination: &str,
-    train: Option<&str>,
-    dev: Option<&str>,
-    test: Option<&str>,
-    paradigms: Vec<(String, String, bool, bool)>,
+    destination: PathBuf,
+    train: Option<PathBuf>,
+    dev: Option<PathBuf>,
+    test: Option<PathBuf>,
+    paradigms: Vec<(String, PathBuf, bool, bool)>,
     name: &str,
     language: &str,
     iso639_3: &str,
-    entities: Vec<(String, String, bool)>,
-    expected_inputs: Vec<(String, u64, String)>,
+    entities: Vec<(String, PathBuf, bool)>,
+    expected_inputs: Vec<(PathBuf, u64, String)>,
     publish: bool,
     span_case: Option<&str>,
     span_multiword: Option<&str>,
@@ -491,47 +499,34 @@ pub(super) fn build_lexicon(
     token_case: Option<&str>,
     lemma_adapter: bool,
     context_keys: bool,
+    guesser: bool,
 ) -> PyResult<Outcome> {
-    let compound_marker = match compound_marker.map(|marker| {
-        let mut characters = marker.chars();
-        (characters.next(), characters.next())
-    }) {
-        None => None,
-        Some((Some(marker), None)) => Some(marker),
-        Some(_) => {
-            return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "compound_marker must be one character, got {compound_marker:?}"
-            )));
-        }
-    };
-    if span_case.is_some_and(|value| SpanCase::parse(value).is_none()) {
+    let compound_marker = compound_marker
+        .map(|marker| {
+            let mut characters = marker.chars();
+            match (characters.next(), characters.next()) {
+                (Some(only), None) => Ok(only),
+                _ => Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "compound_marker must be one character, got {marker:?}"
+                ))),
+            }
+        })
+        .transpose()?;
+    span_case.map(parse_span_case).transpose()?;
+    token_case.map(parse_token_case).transpose()?;
+    span_multiword.map(parse_span_multiword).transpose()?;
+    if let Some(value) = proper_noun_threshold.filter(|value| !(0.0..=2.0).contains(value)) {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "span_case must be \"transfer\" or \"verbatim\", got {span_case:?}"
-        )));
-    }
-    if token_case.is_some_and(|value| TokenCase::parse(value).is_none()) {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "token_case must be \"keep\" or \"surface\", got {token_case:?}"
-        )));
-    }
-    if proper_noun_threshold.is_some_and(|value| !(0.0..=2.0).contains(&value)) {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "proper_noun_threshold must lie in 0.0..=2.0, got \
-             {proper_noun_threshold:?}"
-        )));
-    }
-    if span_multiword.is_some_and(|value| SpanMultiword::parse(value).is_none()) {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "span_multiword must be \"identity\" or \"compose\", got {span_multiword:?}"
+            "proper_noun_threshold must lie in 0.0..=2.0, got {value}"
         )));
     }
     let expected = expected_input_map(expected_inputs)?;
-    let configured: BTreeSet<PathBuf> = paradigms
+    let configured: BTreeSet<&PathBuf> = paradigms
         .iter()
-        .map(|row| PathBuf::from(&row.1))
-        .chain(entities.iter().map(|row| PathBuf::from(&row.1)))
+        .map(|row| &row.1)
+        .chain(entities.iter().map(|row| &row.1))
         .collect();
-    if let Some(path) = expected.keys().find(|path| !configured.contains(*path)) {
+    if let Some(path) = expected.keys().find(|path| !configured.contains(path)) {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
             "expected input path {} is not a configured paradigm or entity source",
             path.display()
@@ -543,8 +538,8 @@ pub(super) fn build_lexicon(
             .map(
                 |(label, path, lemma_first, normalized_unique)| crate::builder::Paradigm {
                     label,
-                    expected: expected.get(Path::new(&path)).cloned(),
-                    path: PathBuf::from(path),
+                    expected: expected.get(&path).cloned(),
+                    path,
                     lemma_first,
                     normalized_unique,
                 },
@@ -554,17 +549,17 @@ pub(super) fn build_lexicon(
             .into_iter()
             .map(|(label, path, lemma_first)| crate::builder::Paradigm {
                 label,
-                expected: expected.get(Path::new(&path)).cloned(),
-                path: PathBuf::from(path),
+                expected: expected.get(&path).cloned(),
+                path,
                 lemma_first,
                 normalized_unique: false,
             })
             .collect();
         let spec = crate::builder::Spec {
-            destination: std::path::Path::new(destination),
-            train: train.map(std::path::Path::new),
-            dev: dev.map(std::path::Path::new),
-            test: test.map(std::path::Path::new),
+            destination: &destination,
+            train: train.as_deref(),
+            dev: dev.as_deref(),
+            test: test.as_deref(),
             paradigms: &paradigms,
             entities: &entities,
             name,
@@ -577,6 +572,7 @@ pub(super) fn build_lexicon(
             token_case,
             lemma_adapter,
             context_keys,
+            guesser,
             phrases: &phrases,
             proper_noun_threshold,
         };
