@@ -50,6 +50,11 @@ before lookup; the vowel signs of a script it never uses stay. Of several lemmas
 that a dictionary gives a form equally often, the one most frequent in the
 training split is taken.
 
+Every build with gold lemmas also learns a guesser for unknown words and a model
+that chooses between the lemmas of an ambiguous word by the words beside it. Both
+learn from train alone first and ship only if the answers on dev get better with
+them; then they learn from train and dev, like the tables.
+
 The Serbian and the Sanskrit treebank use one script and most readers the other
 (Cyrillic, Devanagari), so these packages learn from every sentence in both.
 They hold every dictionary row in both too.

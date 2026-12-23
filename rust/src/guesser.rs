@@ -27,6 +27,8 @@ const LEVELS: usize = ENDINGS + BEGINNINGS;
 pub const MAX_VOTES: usize = 8;
 /// How many edits the endings of one word may propose.
 const MAX_PROPOSALS: usize = 10;
+/// Letters of the longest word that is searched for parts.
+const LONGEST_COMPOUND: usize = 64;
 /// Added to every share, so that an edit that a level never saw has a logarithm.
 const UNSEEN: f32 = 0.02;
 
@@ -873,7 +875,12 @@ impl Guesser {
     }
 
     /// Splits off the first part of a compound; `None` for a word that is one.
+    #[allow(clippy::suboptimal_flops)] // a fused step is a library call on x86-64
     fn first_part<'t>(&self, text: &'t str, first: bool) -> Option<(&'t str, &'t str)> {
+        // Every split reads the whole word again.
+        if text.chars().nth(LONGEST_COMPOUND).is_some() {
+            return None;
+        }
         let weights = self.sections.get(section::PART_WEIGHTS);
         let score = |split: Option<usize>| {
             let mut score = 0.0_f32;
@@ -881,7 +888,7 @@ impl Guesser {
                 let weight = Row::at(weights, number.saturating_mul(4))
                     .and_then(|mut row| row.float())
                     .unwrap_or_default();
-                score = weight.mul_add(value, score);
+                score += weight * value;
             })
             .then_some(score)
         };

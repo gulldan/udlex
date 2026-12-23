@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use crate::format::SpanMultiword;
+use crate::format::{SENTENCE_END, SENTENCE_START, SpanMultiword};
 use crate::guesser::Guesser;
 use crate::neighbours::Neighbours;
 use crate::normalization::{Casing, into_nfc, is_plain, joins_backwards, nfc};
@@ -777,6 +777,10 @@ pub fn chosen_beside<'a, 'w, T: Tables + ?Sized>(
         model.form(&spelling::stored(tables, nfc(token)))
     })?;
     let (previous, next) = beside();
+    // A word on its own is no sentence of one word: nothing speaks for a lemma.
+    if (previous, next) == (SENTENCE_START, SENTENCE_END) {
+        return None;
+    }
     let stored = |word| spelling::stored(tables, context_word(word, casing));
     model.lemma(form, &stored(previous), &stored(next))
 }

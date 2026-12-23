@@ -2008,7 +2008,12 @@ fn corpus_with_lessons(folder: &Path) -> (PathBuf, PathBuf) {
     files
 }
 
-fn build_with_lessons(folder: &Path, dev: Option<&Path>, train: &Path) -> PathBuf {
+fn build_with_lessons(
+    folder: &Path,
+    dev: Option<&Path>,
+    train: &Path,
+    compound_marker: Option<char>,
+) -> PathBuf {
     let destination = folder.join("ru_lessons");
     build_lexicon(&Spec {
         destination: &destination,
@@ -2023,7 +2028,7 @@ fn build_with_lessons(folder: &Path, dev: Option<&Path>, train: &Path) -> PathBu
         span_case: None,
         span_multiword: None,
         entity_lower: false,
-        compound_marker: None,
+        compound_marker,
         token_case: None,
         lemma_adapter: false,
         context_keys: true,
@@ -2042,7 +2047,7 @@ fn models_ship_and_survive_compiling() {
 
     let temporary = tempfile::tempdir().unwrap();
     let (train, _) = corpus_with_lessons(temporary.path());
-    let destination = build_with_lessons(temporary.path(), None, &train);
+    let destination = build_with_lessons(temporary.path(), None, &train, None);
     let answers = |lexicon: &Lexicon| {
         let words = ["из", "стали", "зонтами"];
         let answers = lexicon.lemmatize_with_info(&words);
@@ -2074,7 +2079,7 @@ fn a_damaged_model_is_refused() {
 
     let temporary = tempfile::tempdir().unwrap();
     let (train, _) = corpus_with_lessons(temporary.path());
-    let destination = build_with_lessons(temporary.path(), None, &train);
+    let destination = build_with_lessons(temporary.path(), None, &train, None);
     let generation = std::fs::read_to_string(destination.join("current")).unwrap();
     let path = destination
         .join(".generations")
@@ -2098,8 +2103,39 @@ fn a_model_that_dev_does_not_need_stays_out() {
     // Nothing here is unknown or ambiguous.
     let row = serde_json::json!({"tokens": ["котами", "они"], "lemmas": ["кот", "они"]});
     std::fs::write(&dev, format!("{row}\n")).unwrap();
-    let destination = build_with_lessons(temporary.path(), Some(&dev), &train);
+    let destination = build_with_lessons(temporary.path(), Some(&dev), &train, None);
     let lexicon = Lexicon::open(&destination).unwrap();
     assert!(lexicon.meta().models.is_empty());
     assert_eq!(lexicon.lemmatize(&["из", "стали"]), ["из", "стать"]);
+}
+
+#[test]
+fn compounds_are_divided_and_endless_words_are_not_searched() {
+    use crate::lexicon::Lexicon;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let train = temporary.path().join("train.jsonl");
+    let (fronts, backs) = (
+        ["kassi", "koera", "linnu", "hiire", "karu"],
+        ["maja", "tuba", "toit", "kool", "aed"],
+    );
+    let mut rows = Vec::new();
+    for front in fronts {
+        for back in backs {
+            if (front, back) != ("karu", "aed") {
+                let row = serde_json::json!({
+                    "tokens": [format!("{front}{back}"), back],
+                    "lemmas": [format!("{front}_{back}"), back],
+                });
+                rows.push(row.to_string());
+            }
+        }
+    }
+    std::fs::write(&train, rows.join("\n") + "\n").unwrap();
+    let destination = build_with_lessons(temporary.path(), None, &train, Some('_'));
+    let lexicon = Lexicon::open(&destination).unwrap();
+    assert_eq!(lexicon.lemma("karuaed", false), "karu_aed");
+    // Trying every split would take minutes.
+    let endless = "karuaed".repeat(100_000);
+    assert!(!lexicon.lemma(&endless, false).contains('_'));
 }

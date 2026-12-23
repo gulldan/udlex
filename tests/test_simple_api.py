@@ -372,6 +372,7 @@ def test_neighbours_and_tags_choose_between_lemmas(ambiguous: Path) -> None:
     lexicon = udlex.Lexicon(ambiguous)
     tokens = ["Из", "стали"]
     assert lexicon.lemma("стали") == "стать"
+    assert lexicon.lemmatize(["стали"]) == ["стать"]
     assert lexicon.lemmatize(tokens) == ["из", "сталь"]
     assert lexicon.lemmatize(tokens, context=True) == ["из", "сталь"]
     assert lexicon.lemmatize(tokens, context=False) == ["из", "стать"]
@@ -380,20 +381,17 @@ def test_neighbours_and_tags_choose_between_lemmas(ambiguous: Path) -> None:
         ["они", "стать"],
     ]
     assert lexicon.lemmatize_many([tokens], context=False) == [["из", "стать"]]
-    tagged = {"upos": ["ADP", "NOUN"], "context": False}
-    assert lexicon.lemmatize(tokens, **tagged) == ["из", "сталь"]
+    tags = ["ADP", "NOUN"]
+    assert lexicon.lemmatize(tokens, upos=tags, context=False) == ["из", "сталь"]
     assert lexicon.lemmatize(tokens, upos=["ADP", ""], context=False)[1] == "стать"
     for infos in (
         lexicon.lemmatize(tokens, info=True),
-        lexicon.lemmatize(tokens, info=True, **tagged),
+        lexicon.lemmatize(tokens, info=True, upos=tags, context=False),
         *lexicon.lemmatize_many([tokens], info=True),
     ):
         assert [info.source.value for info in infos] == ["exact", "context"]
     # Граница предложения из маски — край и для соседей.
-    sentence = ["Они", "стали", "ждать"]
-    assert lexicon.lemmatize(sentence)[1] == "стать"
-    split = lexicon.lemmatize(sentence, sentence_initial=[True, False, True])
-    assert split[1] == "сталь"
+    assert lexicon.lemmatize(tokens, sentence_initial=[True, True])[1] == "стать"
     with pytest.raises(ValueError, match="upos has 1 items, expected 2"):
         lexicon.lemmatize(tokens, upos=["NOUN"])
 
