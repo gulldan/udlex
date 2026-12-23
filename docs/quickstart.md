@@ -71,13 +71,13 @@ it looks up some 16,000 tokens at a time.
 To see where a lemma came from, ask for `info=True`:
 
 ```py
-for info in lexicon.lemmatize(["мыла", "Ыыы"], info=True):
+for info in lexicon.lemmatize(["мыла", "гуглояндексами"], info=True):
     print(info.lemma, info.source, info.source.is_known())
 ```
 
 `source` is a `udlex.Source`: `exact`, `lower`, `external` and their variants
-mean a table entry, `rule` a guess, `identity` that nothing matched and
-the token came back unchanged. To never guess, load with `use_rules=False`.
+mean a table entry, `context` a choice by the words beside the token, `rule` a
+guess, `identity` that nothing matched and the token came back unchanged. To never guess, load with `use_rules=False`.
 
 ## 4. From the shell
 

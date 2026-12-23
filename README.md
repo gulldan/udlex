@@ -193,8 +193,8 @@ the receipts are in
 
 - **Tokens in, lemmas out.** There is no tokenizer, sentence splitter or
   tagger. Split the text first.
-- **Little context.** For a form with several possible lemmas (English *saw*:
-  *see* or *saw*) `lemmatize` looks at the previous and the next word only, and
+- **Little context.** For a form with several possible lemmas (English *left*:
+  *leave* or *left*) `lemmatize` looks at the previous and the next word only, and
   `lemma` at none. With `upos=`, the part of speech that you pass decides;
   `context=False` gives a form the same lemma everywhere.
 - **Unknown words** are guessed by how the words of the treebank and of the

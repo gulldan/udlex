@@ -200,8 +200,8 @@ every word unchanged, and 49 more came without their dictionaries.
 
 ### Added
 
-- An ambiguous form gets the lemma that fits the words beside it: *saw* is *see*
-  after *they* and *saw* after *a*. `lemmatize`, `lemmatize_many` and
+- An ambiguous form gets the lemma that fits the words beside it: *left* is
+  *leave* in *he left early* and *left* in *on the left side*. `lemmatize`, `lemmatize_many` and
   `udlex lemma` do it by default where the package has learned it; the source is
   then `context`.
 - Unknown words are guessed by a small learned model instead of by the longest
