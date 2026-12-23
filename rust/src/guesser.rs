@@ -374,8 +374,9 @@ impl Level {
     /// The votes for each edit, but for those of the pair held out.
     fn votes(&self, held: Option<u32>) -> impl Iterator<Item = (u32, u32)> {
         self.votes
-            .into_iter()
-            .map(move |(edit, count)| (edit, count.saturating_sub(u32::from(held == Some(edit)))))
+            .iter()
+            .take_while(|vote| vote.1 > 0)
+            .map(move |&(edit, count)| (edit, count.saturating_sub(u32::from(held == Some(edit)))))
             .filter(|&(_, count)| count > 0)
     }
 }
@@ -584,12 +585,9 @@ impl Guesser {
         let held = held.and_then(|held| held.edit);
         let (endings, beginnings) = levels.split_at(ENDINGS);
         let mut proposals: Vec<(u32, E, u32)> = Vec::with_capacity(16);
-        let longest_first =
-            |levels: &[Option<Level>]| levels.iter().rev().flatten().copied().collect::<Vec<_>>();
-        for (edit, _) in longest_first(endings)
-            .iter()
-            .flat_map(|level| level.votes(held))
-        {
+        // The longest ending proposes first.
+        let longest_first = endings.iter().rev().flatten();
+        for (edit, _) in longest_first.flat_map(|level| level.votes(held)) {
             if proposals.len() == MAX_PROPOSALS {
                 break;
             }
@@ -598,10 +596,8 @@ impl Guesser {
             }
         }
         // Beginnings only speak for the edits that change the beginning.
-        for (edit, _) in longest_first(beginnings)
-            .iter()
-            .flat_map(|level| level.votes(held))
-        {
+        let beginnings = beginnings.iter().rev().flatten();
+        for (edit, _) in beginnings.flat_map(|level| level.votes(held)) {
             if proposals.iter().all(|known| known.0 != edit)
                 && self
                     .edit(edit)
@@ -912,34 +908,36 @@ impl Guesser {
         own: Option<&OwnParts<'_>>,
         mut add: impl FnMut(usize, f32),
     ) -> bool {
-        let count = |text: &str, role: usize| {
-            let counted = Row::find(
+        // As a first part, as the last one and as a word of one part.
+        let counts = |text: &str| {
+            let key = hash(seed::TEXT, text);
+            let mut row = Row::find(
                 self.sections.get(section::PART_SLOTS),
                 self.sections.get(section::PARTS),
-                hash(seed::TEXT, text),
-            )
-            .and_then(|mut row| {
-                let counts = [row.number()?, row.number()?, row.number()?];
-                counts.get(role).copied()
-            })
-            .unwrap_or(0);
-            let own = own.is_some_and(|own| own.0.get(role) == Some(&Some(text)));
-            counted.saturating_sub(u32::from(own))
+                key,
+            );
+            let own = own.map_or([None; 3], |own| own.0);
+            let counts = own.map(|own| {
+                let counted = row.as_mut().and_then(Row::number).unwrap_or(0);
+                counted.saturating_sub(u32::from(own == Some(text)))
+            });
+            (counts, key)
         };
-        let (front, back, whole) = (0, 1, 2);
         let logarithm = |count: u32| logarithm(count as f32 + 0.1);
-        let listed = |text: &str| f32::from(u8::from(self.lemma(hash(seed::TEXT, text)).1));
+        let listed = |key: u64| f32::from(u8::from(self.lemma(key).1));
         let Some((head, tail)) = split.and_then(|at| text.split_at_checked(at)) else {
+            let ([_, back, whole], key) = counts(text);
             add(part_weight::ONE, 1.0);
-            add(part_weight::WHOLE, logarithm(count(text, whole)));
+            add(part_weight::WHOLE, logarithm(whole));
             add(part_weight::LENGTH, text.chars().count() as f32 / 10.0);
-            add(part_weight::LISTED, listed(text));
+            add(part_weight::LISTED, listed(key));
             add(part_weight::FIRST.saturating_add(usize::from(first)), 1.0);
-            add(part_weight::LAST, logarithm(count(text, back)));
+            add(part_weight::LAST, logarithm(back));
             return true;
         };
-        let heads = count(head, front);
-        let tails = count(tail, back).saturating_add(count(tail, whole));
+        let ([heads, ..], head_key) = counts(head);
+        let ([_, back, whole], tail_key) = counts(tail);
+        let tails = back.saturating_add(whole);
         if heads == 0 && tails == 0 {
             return false;
         }
@@ -948,8 +946,8 @@ impl Guesser {
         add(part_weight::TAILS, logarithm(tails));
         add(part_weight::HEAD_LETTERS.saturating_add(short.min(6)), 1.0);
         add(part_weight::TAIL_LETTERS.saturating_add(long.min(6)), 1.0);
-        add(part_weight::HEAD_LISTED, listed(head));
-        add(part_weight::TAIL_LISTED, listed(tail));
+        add(part_weight::HEAD_LISTED, listed(head_key));
+        add(part_weight::TAIL_LISTED, listed(tail_key));
         let seen = usize::from(heads > 0)
             .saturating_mul(2)
             .saturating_add(usize::from(tails > 0));

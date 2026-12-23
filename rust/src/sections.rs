@@ -23,9 +23,17 @@ pub fn hash(seed: u64, text: &str) -> u64 {
     for &chunk in chunks {
         state = mix(state, u64::from_le_bytes(chunk));
     }
-    let rest = rest.iter().rev();
-    let rest = rest.fold(0, |word, &byte| (word << 8) | u64::from(byte));
-    mix(mix(state, rest), text.len() as u64)
+    let word = match text.as_bytes().last_chunk::<8>() {
+        // The shift drops the bytes that the last chunk has given already.
+        Some(&last) if !rest.is_empty() => {
+            u64::from_le_bytes(last) >> SLOT.saturating_sub(rest.len()).saturating_mul(8)
+        }
+        _ => {
+            let rest = rest.iter().rev();
+            rest.fold(0, |word, &byte| (word << 8) | u64::from(byte))
+        }
+    };
+    mix(mix(state, word), text.len() as u64)
 }
 
 const fn tag(hash: u64) -> u32 {
@@ -35,13 +43,13 @@ const fn tag(hash: u64) -> u32 {
 
 /// Looks a hash up in a table that [`hash_table`] wrote.
 pub fn find(slots: &[u8], hash: u64) -> Option<u32> {
-    let count = slots.len() / SLOT;
-    let last = count.checked_sub(1)?;
+    let (slots, _) = slots.as_chunks::<SLOT>();
+    let last = slots.len().checked_sub(1)?;
     #[expect(clippy::cast_possible_truncation, reason = "only the low bits matter")]
     let mut index = hash as usize & last;
     // A damaged table without a free slot must not hold the reader forever.
-    for _ in 0..count {
-        let mut slot = Row::at(slots, index.saturating_mul(SLOT))?;
+    for _ in slots {
+        let mut slot = Row(slots.get(index)?);
         let (found, value) = (slot.number()?, slot.number()?);
         if found == tag(hash) {
             return Some(value);
