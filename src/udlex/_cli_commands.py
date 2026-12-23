@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import itertools
 import json
 import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from udlex import BUNDLE_VARIABLE, _udlex, bundle, catalog
+from udlex import BUNDLE_VARIABLE, _udlex, bundle, catalog, load
 from udlex import supported_languages as _supported_languages
 from udlex.bundle import lookup_rows
 from udlex.language_codes import resolve_language_request, valid_iso
@@ -27,6 +30,8 @@ DICTIONARIES_VARIABLE = "UDLEX_DICTIONARIES"
 """Base URL or local directory holding the wheels, for mirrors and tests."""
 
 RELEASE_URL = "https://github.com/gulldan/udlex/releases/download/v{version}"
+
+LANGUAGES_URL = "https://github.com/gulldan/udlex/blob/main/docs/languages.md"
 
 NONCOMMERCIAL_DICTIONARIES = frozenset(
     {
@@ -83,7 +88,7 @@ def _missing_bundle(directory: Path) -> SystemExit:
 
 
 def _resolve(name: str, directory: Path) -> Path:
-    """Find an ISO code, treebank name, or explicit lexicon path."""
+    """Find an ISO code, lexicon name, or explicit lexicon path."""
     found = catalog.locate(name, directory)
     if found is not None:
         return found
@@ -126,6 +131,8 @@ def _languages(args: argparse.Namespace) -> int:
         )
         shown += 1
     print(f"\n{shown} lexicons in {location}", file=sys.stderr)
+    if shown == 0 and args.bundle is None:
+        print(f"languages with a dictionary: {LANGUAGES_URL}", file=sys.stderr)
     print(
         "* on the sample that selected the variant (dev or train-cv)", file=sys.stderr
     )
@@ -144,9 +151,15 @@ def dictionary_wheel(name: str) -> str:
 
 def _installer() -> list[str]:
     """Return an install command bound to this interpreter: uv, else pip."""
-    if uv := shutil.which("uv"):
+    pip = importlib.util.find_spec("pip") is not None
+    # Only pip can install for one account when the environment is not writable;
+    # os.access calls every folder of Windows writable.
+    writable = sys.platform != "win32" and os.access(
+        sysconfig.get_path("purelib"), os.W_OK
+    )
+    if (uv := shutil.which("uv")) and (writable or not pip):
         return [uv, "pip", "install", "--python", sys.executable]
-    if importlib.util.find_spec("pip") is not None:
+    if pip:
         return [sys.executable, "-m", "pip", "install"]
     message = (
         "udlex: neither uv nor pip is available for this interpreter\n"
@@ -166,6 +179,21 @@ def _as_url(target: str) -> str:
     return target if "://" in target else Path(target).resolve().as_uri()
 
 
+def _is_damaged(wheel: str) -> bool:
+    """Tell whether a wheel is on record as installed and its dictionary fails."""
+    from importlib import metadata  # noqa: PLC0415 - slow, only `install` needs it
+
+    package = wheel.partition("-")[0]
+    try:
+        portion = metadata.distribution(package).locate_file("udlex_bundle")
+        load(str(portion), package.removeprefix("udlex_dict_")[:3], use_user=False)
+    except metadata.PackageNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return False
+
+
 def _install(args: argparse.Namespace) -> int:
     """Install dictionary wheels into the current interpreter."""
     source = os.environ.get(DICTIONARIES_VARIABLE) or RELEASE_URL.format(
@@ -175,12 +203,26 @@ def _install(args: argparse.Namespace) -> int:
     if "://" in source:
         targets = [f"{source.rstrip('/')}/{wheel}" for wheel in wheels]
     else:
-        targets = [str(Path(source) / wheel) for wheel in wheels]
+        # uv takes a relative path with a space for a malformed requirement.
+        targets = [str(Path(source).absolute() / wheel) for wheel in wheels]
+    if restricted := [wheel.partition("-")[0] for wheel in wheels if "_nc-" in wheel]:
+        print(
+            f"udlex: for non-commercial use only: {', '.join(restricted)}",
+            file=sys.stderr,
+        )
     if args.dry_run:
         print("\n".join(targets))
         return 0
-    command = [*_installer(), *targets]
+    # A dictionary depends on udlex alone: do not let uv ask an index for it.
+    command = [*_installer(), "--no-deps", *targets]
+    if any(map(_is_damaged, wheels)):
+        # Neither installer looks at the files of a package it has installed, and
+        # the cache of uv may hold the same damaged file.
+        command += ["--force-reinstall", "--no-cache-dir"]
     code = subprocess.run(command, check=False).returncode  # noqa: S603 - argv, no shell
+    if code != 0:
+        # The installer reports a language without a dictionary as a missing URL.
+        print(f"udlex: languages with a dictionary: {LANGUAGES_URL}", file=sys.stderr)
     if code == 0 and _in_uv_project():
         # uv sync removes packages the lock does not list.
         adds = " ".join(
@@ -193,50 +235,29 @@ def _install(args: argparse.Namespace) -> int:
     return code
 
 
-def _words(args: argparse.Namespace) -> Iterator[str]:
-    """Yield tokens from arguments or standard input."""
+def _batches(args: argparse.Namespace) -> Iterator[list[str]]:
+    """Yield tokens from arguments or standard input, many at a time."""
     if args.words:
-        yield from args.words
-    else:
-        for line in sys.stdin:
-            token = line.strip()
-            if token:
-                yield token
-
-
-def _open_lexicon(
-    directory: Path,
-    *,
-    use_rules: bool,
-    user_bundle: Path | None = None,
-    use_user: bool = False,
-) -> _udlex.Lexicon:
-    """Open the compiled reader, with a diagnostic for source-only fixtures."""
-    try:
-        return _udlex.Lexicon(
-            str(directory),
-            use_rules=use_rules,
-            user_bundle=None if user_bundle is None else str(user_bundle),
-            use_user=use_user,
-        )
-    except OSError:
-        if not bundle.has_sources(directory):
-            raise
-        message = (
-            f"udlex: {directory} is built but not compiled\n"
-            f"       run 'udlex compile {directory.name}' first"
-        )
-        raise SystemExit(message) from None
+        yield args.words
+        return
+    # An answer that is seen at once must not wait for the words after it.
+    out = sys.stdout
+    buffered = isinstance(out, io.TextIOWrapper) and not (
+        out.line_buffering or out.write_through
+    )
+    size = 256 if buffered else 1
+    while lines := list(itertools.islice(sys.stdin, size)):
+        yield [line.strip() for line in lines]
 
 
 def _lemma(args: argparse.Namespace) -> int:
     """Lemmatise words given on the command line or piped in."""
     directory = _resolve(args.language, args.bundle)
     meta = bundle.read_meta(directory)
-    lexicon = _open_lexicon(
-        directory,
+    lexicon = _udlex.Lexicon(
+        str(directory),
         use_rules=not args.lookup_only,
-        user_bundle=args.user_bundle,
+        user_bundle=None if args.user_bundle is None else str(args.user_bundle),
         use_user=args.use_user,
     )
     if not args.quiet:
@@ -245,26 +266,30 @@ def _lemma(args: argparse.Namespace) -> int:
             f"source {meta.source}",
             file=sys.stderr,
         )
-    for index, word in enumerate(_words(args)):
-        info = lexicon.lemma(
-            word,
-            sentence_initial=index == 0,
-            protected=args.protected,
-            entity=args.entity,
-            info=True,
+    quote = json.JSONEncoder(ensure_ascii=False).encode
+    previous = ""
+    for words in _batches(args):
+        answers = lexicon.lemmatize(
+            words,
+            # A blank line ends a sentence.
+            sentence_initial=[not word for word in (previous, *words[:-1])],
+            protected=[args.protected] * len(words),
+            entities=[args.entity] * len(words),
+            info=args.json or args.with_info,
         )
+        previous = words[-1]
         if args.json:
-            print(
-                json.dumps(
-                    {"token": word, "lemma": info.lemma, "source": info.source.value},
-                    ensure_ascii=False,
-                    sort_keys=True,
-                )
-            )
+            answers = [
+                f'{{"lemma": {quote(info.lemma)}, "source": "{info.source.value}",'
+                f' "token": {quote(word)}}}'
+                for word, info in zip(words, answers, strict=True)
+            ]
         elif args.with_info:
-            print(f"{info.lemma}\t{info.source.value}")
-        else:
-            print(info.lemma)
+            answers = [
+                f"{info.lemma}\t{info.source.value}" if word else ""
+                for word, info in zip(words, answers, strict=True)
+            ]
+        print("\n".join(answers))
     return 0
 
 
@@ -305,13 +330,14 @@ def _compile(args: argparse.Namespace) -> int:  # noqa: C901, PLR0912, PLR0915
         paths = [args.bundle / language.lexicon for language in listed]
     else:
         # An unmanifested scratch directory stays repairable by a direct scan.
-        paths = sorted(path for path in args.bundle.iterdir() if path.is_dir())
+        paths = sorted(
+            path
+            for path in args.bundle.iterdir()
+            if (path / "current").exists() or (path / "meta.json").exists()
+        )
 
     for path in paths:
-        try:
-            meta = bundle.read_meta(path)
-        except FileNotFoundError:
-            continue
+        meta = bundle.read_meta(path)
         if manifested:
             try:
                 _udlex.Lexicon(str(path))
@@ -331,20 +357,18 @@ def _compile(args: argparse.Namespace) -> int:  # noqa: C901, PLR0912, PLR0915
     total = 0
     for path, meta in candidates:
         iso = meta.iso639_3
+        sources = sum(
+            source.stat().st_size
+            for name in bundle.SOURCES
+            for source in path.rglob(name)
+        )
         compiled = _udlex.compile_bundle(str(path))
         total += compiled.tables
-        source_directory = bundle.active_directory(path)
-        source_sizes = [
-            (source_directory / source_name).stat().st_size
-            for source_name in bundle.SOURCES
-            if (source_directory / source_name).is_file()
-        ]
         pruned = args.prune and _udlex.prune_bundle(str(path))
         if not compiled.from_sources and not pruned:
             print(f"  {iso:5} {path.name:24} already compiled", flush=True)
             continue
-        freed = sum(source_sizes) if pruned else 0
-        suffix = f", freed {freed / 1e6:.1f} MB" if freed else ""
+        suffix = f", deleted {sources / 1e6:.1f} MB of sources" if pruned else ""
         print(f"  {iso:5} {path.name:24} {compiled.tables} tables{suffix}", flush=True)
     print(f"\n{total} tables compiled in {args.bundle}")
     return 0
@@ -370,13 +394,9 @@ def _verify(args: argparse.Namespace) -> int:
             failures += 1
             continue
         try:
-            probe_lemma = _open_lexicon(directory, use_rules=True).lemma
+            probe_lemma = _udlex.Lexicon(str(directory)).lemma
             probe_lemma("x", sentence_initial=False)
             _verify_sources(directory, probe_lemma)
-        except SystemExit:
-            print(f"  FAIL {directory.name}: built but not compiled")
-            failures += 1
-            continue
         except (OSError, ValueError) as error:
             print(f"  FAIL {directory.name}: {error}")
             failures += 1
@@ -400,7 +420,8 @@ def _verify_sources(directory: Path, lemma: Callable[..., str]) -> None:
         raise ValueError(msg)
     if not present:
         return
-    strings = (active / "strings.txt").read_text(encoding="utf-8").splitlines()
+    # Not splitlines(): a lemma may hold U+2028 or another Unicode line break.
+    strings = (active / "strings.txt").read_text(encoding="utf-8").split("\n")[:-1]
     exact = active / "exact.tsv"
     with exact.open(encoding="utf-8") as stream:
         for line_number, raw_line in enumerate(stream, 1):

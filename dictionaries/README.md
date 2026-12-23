@@ -7,11 +7,14 @@ and SHA-256 in [`sources.json`](sources.json); the license policy lives in
 [`policy.json`](policy.json).
 
 ```sh
-dictionaries/build.sh /path/to/workdir [/path/to/1.0.0-dictionaries]
+dictionaries/build.sh /path/to/workdir [/path/to/previous-release]
 ```
 
-The command needs Python 3.11 or newer with `udlex` 1.0.0 built from this
-checkout and `pymorphy3==2.0.6`. It runs these stages, each resumable:
+The command needs Python 3.11 or newer with `udlex` built from this checkout and
+`pymorphy3==2.0.6`. It runs the stages below. Run it again after an interruption
+or a change: a download, an extracted source and a built language are reused only
+while their inputs, the build code and the engine stay the same. The second path is
+the `release` folder of the build to compare with; scoring is skipped without it.
 
 | Stage | Script | Output |
 | --- | --- | --- |
@@ -20,7 +23,7 @@ checkout and `pymorphy3==2.0.6`. It runs these stages, each resumable:
 | Turn every dictionary into `form, lemma, count` tables | `extract.py` | `work/pairs/<source>/<iso>.tsv.gz` |
 | Choose order and options on dev, build | `choose.py` | `work/build/<iso>/decision.json` |
 | Wheels, archives, licenses, catalog | `package.py` | `release/packages/`, `release/DICTIONARIES.json` |
-| Score new, 1.0.0 and copying | `evaluate.py` | `release/evaluation.json` |
+| Score this build, the previous release and copying | `evaluate.py` | `release/evaluation.json` |
 | Per-language table | `report.py` | `release/EVALUATION.md` |
 
 ## Data use
@@ -29,26 +32,37 @@ A language whose anchor treebank has train and test splits learns from train.
 Dev, when there is one, chooses the dictionary order, the engine options and the
 rule thresholds, and joins the final refit. Test is read only by `evaluate.py`.
 Dev and test lose every sentence whose document, sentence id or text occurs in
-an earlier split. When a treebank has no dev split, a tenth of the training
-documents, chosen by hash, stands in for it and joins the final refit; the
-engine's own fallback holds out unseen forms only and then often prefers
-copying.
+an earlier split, and each split keeps one copy of a repeated sentence. When no
+dev sentence is left, a tenth of the training documents, chosen by hash, stands
+in for dev and joins the final refit. Below 2,000 training tokens there is no
+stand-in: everything ships.
 
 The dictionary order follows the study's protocol: the exact best permutation
 and ordered subset of the dictionaries are fitted on training words that the
 other four fifths of training do not contain, and replace the declared order
 only when the full cascade trained on train is better on dev by an exact
 McNemar test (p ≤ 0.05) and by at least max(5, dev tokens / 10000) words. The
-lemma adapter and the compound marker pass the same gate. Combining marks that
-the training split never writes (Wiktionary stress, Latin vowel length) are
-removed from dictionary entries before lookup.
+lemma adapter, the compound marker and the surface case of names
+(`token_case`) pass the same gate. Combining marks that the training split never
+writes, and accents that it writes in fewer than one word in a thousand
+(Wiktionary stress, Latin vowel length), are removed from dictionary entries
+before lookup; the vowel signs of a script it never uses stay. Of several lemmas
+that a dictionary gives a form equally often, the one most frequent in the
+training split is taken.
 
-A language with gold lemmas but no training split learns from its whole
+The Serbian and the Sanskrit treebank use one script and most readers the other
+(Cyrillic, Devanagari), so these packages learn from every sentence in both.
+They hold every dictionary row in both too.
+
+A language with gold lemmas but no training split, or whose test split loses
+every sentence to that rule (Bulgarian, Old French), learns from its whole
 treebank. Its accuracy is a two-fold estimate: the treebank is cut into two
 halves of whole documents, and each half is scored by a build that learned from
 the other. Such packages keep the declared order; thresholds and the shipped
-variant come from a dev carved out of their own training half. Languages without gold lemmas
-get a package only when a dictionary covers them.
+variant come from a dev carved out of their own training half, or, below 2,000
+tokens, everything ships. Languages without gold lemmas get a package only when
+a dictionary covers them; it holds lookup tables and suffix rules that answer
+only with a lemma of these tables.
 
 ## Licenses
 
@@ -92,10 +106,11 @@ evidence and the recipe.
 
 Some upstream files are not versioned (kaikki.org extracts, BÍN, SALDO
 morphology). They are pinned by URL and SHA-256 like every other input, so a
-rebuild refuses them once the upstream file changes; `fetch.py --pin` records
-new digests. A source may also carry a `mirror`: `pairs-<id>.tar` release
-assets holding its extracted `<iso>.tsv.gz` tables and the manifest that names
-the upstream digests (`mirror.py` packs them, splitting any archive above
+rebuild refuses them once the upstream file changes. To take a newer file, delete
+the old `sha256` and `size` in `sources.json` and run `fetch.py --pin`, which
+fills in what is missing. A source may also carry a `mirror`: `pairs-<id>.tar`
+release assets holding its extracted `<iso>.tsv.gz` tables and the manifest that
+names the upstream digests (`mirror.py` packs them, splitting any archive above
 GitHub's 2 GiB asset limit). When a mirrored upstream file is gone or no longer
 matches its pin, `fetch.py` downloads the archive instead and `extract.py`
 starts from the pairs, after checking every table against the manifest. The
@@ -106,3 +121,9 @@ starts from the pairs, after checking every table against the manifest. The
 [`catalog/`](catalog) holds the `DICTIONARIES.json`, `evaluation.json`,
 `EVALUATION.md` and `SHA256SUMS` of the build the packages were made from; the
 wheels and archives themselves are release assets, not part of the repository.
+`SHA256SUMS` lists them under `packages/`, the folder of the build. To check files
+downloaded next to it:
+
+```sh
+sed 's,packages/,,' SHA256SUMS | sha256sum --ignore-missing -c
+```

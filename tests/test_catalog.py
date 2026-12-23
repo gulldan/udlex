@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -64,7 +66,7 @@ def test_entries_are_ordered_and_describe_the_language(bundle_of_two: Path) -> N
     assert (first.iso639_3, second.iso639_3) == ("aaa", "zzb")
     assert first.name == "Firstish"
     assert first.lexicon == "aa_one"
-    assert first.entries == 2
+    assert first.entries == 3  # both forms and their lemma
     assert first.accuracy == pytest.approx(0.9)
     assert first.gain == pytest.approx(0.4)
     assert first.is_useful
@@ -187,6 +189,22 @@ def test_split_namespace_resolves_each_language_without_first_path_shadowing(
     assert "installed namespace" in captured.err
 
 
+def test_a_portion_reached_by_two_paths_counts_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_lexicon: Callable[..., None],
+) -> None:
+    """Virtual environments of Red Hat systems link lib64 to lib and list both."""
+    portion = _portion(
+        tmp_path / "lib", write_lexicon, "en_test", "eng", {"cats": "cat"}
+    )
+    (tmp_path / "lib64").symlink_to("lib", target_is_directory=True)
+    _installed_namespace(monkeypatch, tmp_path / "lib64" / portion.name, portion)
+
+    assert udlex.bundle_paths() == (portion,)
+    assert udlex.load("eng").lemma("cats") == "cat"
+
+
 def test_split_namespace_resolves_fas_alias_in_the_pes_portion(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -230,6 +248,22 @@ def test_split_namespace_rejects_every_duplicate_iso_or_config(
         _installed_namespace(monkeypatch, *portions)
         with pytest.raises(ValueError, match=r"duplicate (ISO 639-3 code|config)"):
             udlex.supported_languages()
+
+
+def test_split_namespace_accepts_two_copies_of_one_dictionary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_lexicon: Callable[..., None]
+) -> None:
+    """`udlex install` adds one for this user to the one installed for everybody."""
+    everybody = _portion(
+        tmp_path / "everybody", write_lexicon, "aa_one", "aaa", {"cats": "cat"}
+    )
+    user = tmp_path / "user" / "udlex_bundle"
+    shutil.copytree(everybody, user)
+    _installed_namespace(monkeypatch, user, everybody)
+
+    assert [item.iso639_3 for item in udlex.supported_languages()] == ["aaa"]
+    assert udlex.bundle_path("aaa") == user
+    assert udlex.load("aaa").lemma("cats") == "cat"
 
 
 def test_split_namespace_propagates_manifest_integrity_failures(
@@ -278,6 +312,7 @@ def test_installed_wheel_manifest_binds_the_active_generation(
     }
     document = {"format_version": udlex.FORMAT_VERSION, "lexicons": [row]}
     manifest.write_text(json.dumps(document), encoding="utf-8")
+    (manifests / "._udlex_dict_eng.json").write_bytes(b"macOS attributes")
     _installed_namespace(monkeypatch, portion)
 
     assert udlex.load("eng").lemma("cats") == "cat"
@@ -286,6 +321,67 @@ def test_installed_wheel_manifest_binds_the_active_generation(
     manifest.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(OSError, match="generation"):
         udlex.load("eng")
+
+
+def test_a_half_installed_wheel_stops_only_its_own_language(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_lexicon: Callable[..., None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Installers write the manifest first and the tables after it."""
+    from udlex.cli import main  # noqa: PLC0415
+
+    portion = _portion(
+        tmp_path / "wheels", write_lexicon, "fa_test", "pes", {"cats": "cat"}
+    )
+    manifests = portion / ".manifests"
+    manifests.mkdir()
+    row = {
+        "config": "fa_test",
+        "iso639_3": "pes",
+        "generation": (portion / "fa_test" / "current")
+        .read_text(encoding="utf-8")
+        .strip(),
+    }
+    document = {"format_version": udlex.FORMAT_VERSION, "lexicons": [row]}
+    (manifests / "udlex_dict_pes.json").write_text(
+        json.dumps(document), encoding="utf-8"
+    )
+    row |= {"config": "isl", "iso639_3": "isl"}
+    _installed_namespace(monkeypatch, portion)
+
+    for half_installed in ("", json.dumps(document)):
+        (manifests / "udlex_dict_isl.json").write_text(half_installed, encoding="utf-8")
+        for name in ("pes", "fas"):
+            assert udlex.load(name).lemma("cats") == "cat"
+            assert udlex.load(portion, name).lemma("cats") == "cat"
+            assert main(["lemma", "-q", name, "cats"]) == 0
+            assert capsys.readouterr().out == "cat\n"
+        for refused in (udlex.supported_languages, lambda: udlex.load("isl")):
+            with pytest.raises(OSError, match="isl"):
+                refused()
+
+    everybody = tmp_path / "everybody" / "udlex_bundle"
+    shutil.copytree(portion, everybody)
+    _installed_namespace(monkeypatch, portion, everybody)
+    assert udlex.load("fas").lemma("cats") == "cat"
+    (everybody / "fa_test" / "current").unlink()
+    assert udlex.bundle_path("pes") == portion
+
+    # Nix links the folders of a package, `uv --link-mode symlink` its files.
+    (manifests / "udlex_dict_isl.json").unlink()
+    folders, files = (tmp_path / name / portion.name for name in ("folders", "files"))
+    folders.mkdir(parents=True)
+    for entry in portion.iterdir():
+        (folders / entry.name).symlink_to(entry, target_is_directory=True)
+    shutil.copytree(portion, files, copy_function=os.symlink)
+    for linked in (folders, files):
+        bundled = ["--bundle", str(linked), "lemma", "-q"]
+        assert main([*bundled, "fas", "cats"]) == 0
+        assert capsys.readouterr().out == "cat\n"
+        with pytest.raises(SystemExit, match="udlex languages"):
+            main([*bundled, "deu", "cats"])
 
 
 def test_bundle_discovery_does_not_execute_package_initializers(
@@ -299,5 +395,15 @@ def test_bundle_discovery_does_not_execute_package_initializers(
     )
     monkeypatch.delitem(sys.modules, "udlex_bundle", raising=False)
     _installed_namespace(monkeypatch, package)
+
+    assert udlex.bundle_paths() == (udlex.DEFAULT_BUNDLE,)
+
+
+def test_the_empty_folder_that_pip_leaves_does_not_hide_the_local_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = tmp_path / "udlex_bundle"
+    left.mkdir()
+    _installed_namespace(monkeypatch, left)
 
     assert udlex.bundle_paths() == (udlex.DEFAULT_BUNDLE,)

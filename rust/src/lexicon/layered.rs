@@ -22,6 +22,15 @@ impl std::fmt::Debug for LayeredLexicon {
     }
 }
 
+/// `ara` and `fas` are the broad names of `arb` and `pes`.
+fn exact_code(iso639_3: &str) -> &str {
+    match iso639_3 {
+        "ara" => "arb",
+        "fas" => "pes",
+        code => code,
+    }
+}
+
 impl LayeredLexicon {
     /// Combine two already authenticated snapshots of the same ISO language.
     ///
@@ -30,7 +39,7 @@ impl LayeredLexicon {
     /// Returns an error if the user layer's ISO differs from the base
     /// metadata. Neither object is modified.
     pub fn new(base: Lexicon, user: UserDictionary) -> Result<Self> {
-        if base.meta().iso639_3 != user.iso639_3() {
+        if exact_code(&base.meta().iso639_3) != exact_code(user.iso639_3()) {
             return Err(Error::Invalid {
                 path: std::path::PathBuf::from("<layered-lexicon>"),
                 message: format!(
@@ -86,18 +95,18 @@ impl LayeredLexicon {
         self.base.is_useful()
     }
 
-    /// Authenticate the base entity table now.
+    /// See [`Lexicon::ensure_entities`].
     ///
     /// # Errors
     ///
-    /// Returns the base entity-table integrity or codec error.
-    pub fn ensure_entities(&self) -> Result<()> {
+    /// Never.
+    pub const fn ensure_entities(&self) -> Result<()> {
         self.base.ensure_entities()
     }
 
-    /// Whether an entity/span query needs no deferred base-table opening.
+    /// Always true; see [`Lexicon::ensure_entities`].
     #[must_use]
-    pub fn entities_ready(&self) -> bool {
+    pub const fn entities_ready(&self) -> bool {
         self.base.entities_ready()
     }
 
@@ -140,7 +149,6 @@ impl LayeredLexicon {
         sentence_initial: bool,
         options: Options,
     ) -> probe::Answer<'a> {
-        self.base.prime_entities(options);
         let answer =
             probe::lemma_with_user(&self.base, &self.user, token, sentence_initial, options);
         if self.base.surface_case() {
@@ -174,12 +182,6 @@ impl LayeredLexicon {
         sentence_initial: bool,
         options: Options,
     ) -> probe::Answer<'a> {
-        if !options.protected {
-            self.base.prime_entities(Options {
-                use_entities: true,
-                ..options
-            });
-        }
         probe::span_lemma_with_user(
             &self.base,
             &self.user,
@@ -219,18 +221,33 @@ impl LayeredLexicon {
     #[must_use]
     pub fn knows_with(&self, token: &str, sentence_initial: bool, mut options: Options) -> bool {
         options.use_rules = false;
-        self.base.prime_entities(options);
         probe::answered_with_user(&self.base, &self.user, token, sentence_initial, options)
     }
 
     /// Lemmatize one sentence.
     #[must_use]
     pub fn lemmatize<'a>(&'a self, tokens: &[&'a str]) -> Vec<Cow<'a, str>> {
-        tokens
-            .iter()
-            .enumerate()
-            .map(|(index, token)| self.lemma(token, index == 0))
-            .collect()
+        self.lemmatize_with(tokens, |index| (index == 0, Options::default()))
+    }
+
+    /// See [`Lexicon::lemmatize_with`].
+    #[inline]
+    pub(crate) fn lemmatize_with<'a>(
+        &'a self,
+        tokens: &[&'a str],
+        row: impl Fn(usize) -> (bool, Options),
+    ) -> Vec<Cow<'a, str>> {
+        if self.base.surface_case() {
+            return tokens
+                .iter()
+                .enumerate()
+                .map(|(index, token)| {
+                    let (sentence_initial, options) = row(index);
+                    self.lemma_with(token, sentence_initial, options)
+                })
+                .collect();
+        }
+        probe::lemmas(&self.base, &self.user, tokens, row)
     }
 
     /// Lemmatize one sentence with provenance and one probe per token.
@@ -307,18 +324,18 @@ impl RuntimeLexicon {
         }
     }
 
-    /// Authenticate the base entity table now.
+    /// See [`Lexicon::ensure_entities`].
     ///
     /// # Errors
     ///
-    /// Returns the base entity-table integrity or codec error.
-    pub fn ensure_entities(&self) -> Result<()> {
+    /// Never.
+    pub const fn ensure_entities(&self) -> Result<()> {
         self.base().ensure_entities()
     }
 
-    /// Whether the entity table has already been authenticated.
+    /// Always true; see [`Lexicon::ensure_entities`].
     #[must_use]
-    pub fn entities_ready(&self) -> bool {
+    pub const fn entities_ready(&self) -> bool {
         self.base().entities_ready()
     }
 
@@ -336,31 +353,16 @@ impl RuntimeLexicon {
         }
     }
 
-    /// The token lemma for a batch loop that already checked an unstamped base.
+    /// See [`Lexicon::lemmatize_with`].
     #[cfg(feature = "python")]
-    pub(crate) fn lemma_with_plain<'a>(
+    pub(crate) fn lemmatize_with<'a>(
         &'a self,
-        token: &'a str,
-        sentence_initial: bool,
-        options: Options,
-    ) -> Cow<'a, str> {
+        tokens: &[&'a str],
+        row: impl Fn(usize) -> (bool, Options),
+    ) -> Vec<Cow<'a, str>> {
         match self {
-            Self::Base(base) => base.lemma_with_plain(token, sentence_initial, options),
-            Self::Layered(layered) => layered.lemma_with(token, sentence_initial, options),
-        }
-    }
-
-    /// The token lemma for a batch loop over a stamped lexicon.
-    #[cfg(feature = "python")]
-    pub(crate) fn lemma_with_recased<'a>(
-        &'a self,
-        token: &'a str,
-        sentence_initial: bool,
-        options: Options,
-    ) -> Cow<'a, str> {
-        match self {
-            Self::Base(base) => base.lemma_recased(token, sentence_initial, options),
-            Self::Layered(layered) => layered.lemma_with(token, sentence_initial, options),
+            Self::Base(base) => base.lemmatize_with(tokens, row),
+            Self::Layered(layered) => layered.lemmatize_with(tokens, row),
         }
     }
 

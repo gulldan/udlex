@@ -10,7 +10,7 @@
 \newcommand{\relReviewNc}{13}
 \newcommand{\relSpecialOpen}{2}
 \newcommand{\relCuda}{lij}
-\newcommand{\relNoDev}{19}
+\newcommand{\relNoDev}{20}
 \newcommand{\relTwoBySentence}{94}
 \newcommand{\accTwoMedianTokens}{1,464}
 \newcommand{\relNoCorpus}{12}
@@ -38,6 +38,9 @@
 \newcommand{\speedPyOneMedian}{18.0M}
 \newcommand{\speedPyOneMin}{4.8M}
 \newcommand{\speedPyOneMax}{28.0M}
+\newcommand{\speedCopyLangs}{16}
+\newcommand{\speedRsOneTablesMedian}{45.9M}
+\newcommand{\speedRsOneTablesMax}{120M}
 \newcommand{\speedPySixteenMedian}{142M}
 \newcommand{\speedPyThrMedian}{24.9M}
 \newcommand{\speedPyThrGain}{1.46}
@@ -54,6 +57,7 @@
 \newcommand{\speedRsFastestLangs}{90}
 \newcommand{\speedRsSlowerLangs}{kat}
 \newcommand{\speedRsSlowerPct}{1.0}
+\newcommand{\speedPySlowerPct}{30}
 \newcommand{\cellsUdlex}{2,535}
 \newcommand{\foreignUdlex}{0.07}
 \newcommand{\cellsGpuNew}{101}
@@ -229,4 +233,16 @@ spaCy trf & 8 & 278 & 143,270.8 & 55,319.1 & 20k (GPU) & 28,092.4 & 2,840 / 111 
 \midrule
 udlex-rs & 169 & 54.4M & -- & -- & 759M & -- & 147 \\
 udlex-py & 169 & 18.0M & -- & -- & 142M & -- & 1,172 \\
+}
+\newcommand{\memoryRows}{simplemma & 81 & 32 & 55 \\
+LemmaGen3 & 35 & 59 & 82 \\
+UDPipe 1 & 125 & 26 & 49 \\
+spaCy sm & 699 & 41 & 64 \\
+spaCy lg & 1,516 & 41 & 64 \\
+CoreNLP & 251 & 25 & 47 \\
+Stanza & 1,016 & 10 & 34 \\
+Trankit & 2,938 & 27 & 50 \\
+spaCy trf & 1,239 & 41 & 64 \\
+\midrule
+udlex & -- & 6 & 29 \\
 }

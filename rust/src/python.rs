@@ -13,6 +13,9 @@ use pyo3::prelude::*;
 #[allow(clippy::used_underscore_items)]
 #[pymodule(gil_used = false)]
 mod _udlex {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use pyo3::exceptions::PyImportError;
     use pyo3::prelude::*;
 
     // A proc-macro input cannot declare out-of-line `mod file;`, hence `include!`.
@@ -42,17 +45,12 @@ mod _udlex {
     #[pymodule_export]
     use self::runtime::{LemmaInfo, Lexicon, load};
     #[pymodule_export]
-    use self::support::{
-        _locale_lower, _normalize_nfc, _phrase_span_key, _script_compatibility,
-        _source_table_batch, _training_annotation_mask, _validate_normalized_rows,
-    };
-    #[pymodule_export]
     use self::training::{Outcome, Tables, build, build_lexicon, choose, score, tune};
     #[pymodule_export]
     use self::user_dictionary::{
-        _user_dictionary_entries, _user_dictionary_history, _user_dictionary_import,
-        _user_dictionary_init, _user_dictionary_remove, _user_dictionary_rollback,
-        _user_dictionary_set, _user_dictionary_verify,
+        _user_dictionary_code, _user_dictionary_entries, _user_dictionary_history,
+        _user_dictionary_import, _user_dictionary_init, _user_dictionary_remove,
+        _user_dictionary_rollback, _user_dictionary_set, _user_dictionary_verify,
     };
 
     /// Whether this build reads a bundle declaring `format_version`.
@@ -69,8 +67,28 @@ mod _udlex {
         crate::format::FormatRange::READ.remedy(format_version)
     }
 
+    /// `PyO3` makes its types once per process, and a free-threaded Python counts
+    /// the references to a type in memory of the interpreter that made it.
+    fn refuse_second_interpreter(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        static FIRST: AtomicI64 = AtomicI64::new(-1);
+        let current = support::interpreter_id(module.py());
+        let first = FIRST.compare_exchange(-1, current, Ordering::Relaxed, Ordering::Relaxed);
+        if first.is_err_and(|first| first != current)
+            && Python::version_str().contains("free-threading")
+        {
+            // The types are in the module by now, and the collector of this
+            // interpreter must not meet them.
+            module.dict().clear();
+            return Err(PyImportError::new_err(
+                "only one interpreter of a free-threaded process can use udlex",
+            ));
+        }
+        Ok(())
+    }
+
     #[pymodule_init]
     fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        refuse_second_interpreter(module)?;
         // Bounds are exported only to name them in messages; `format_supported` decides.
         module.add("FORMAT_VERSION", crate::format::FORMAT_VERSION)?;
         module.add("MIN_FORMAT_VERSION", crate::format::MIN_FORMAT_VERSION)?;

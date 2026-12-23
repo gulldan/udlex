@@ -31,13 +31,27 @@ uv run --frozen ruff check
 uv run --frozen ruff format --check
 uv run --frozen ty check src/udlex tests
 uv run --frozen pytest -q
+cargo fmt --manifest-path rust/Cargo.toml --all --check
+cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets \
+  --features udlex-rs/train,udlex-rs/user-dictionary-write -- -D warnings
 cargo test --locked --manifest-path rust/Cargo.toml --workspace \
   --features udlex-rs/train,udlex-rs/user-dictionary-write
 ```
 
-CI also executes the single ```` ```python ```` block in `README.md` and builds
-the C smoke test against the dictionary it creates. Keep exactly one such block
-there; other examples use ```` ```py ````.
+CI also checks that the generated pages and numbers are current, executes the
+single ```` ```python ```` block in `README.md` and builds the C smoke test
+against the dictionary it creates. Keep exactly one such block there; other
+examples use ```` ```py ````.
+
+Changes to the table formats or to `unsafe` code also run the
+[Kani](https://model-checking.github.io/kani/) proofs in the `proofs.rs` files.
+Each one names the inputs it covers. They are not part of CI: the full run takes
+about three minutes and up to 6 GB of memory for one job.
+
+```sh
+cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup
+cd rust && cargo kani -Z stubbing -j 4 --output-format terse
+```
 
 ## Documentation
 

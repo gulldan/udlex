@@ -36,6 +36,10 @@ int32_t udlex_native_load(const uint8_t *bundle, size_t bundle_len,
                           const uint8_t *language, size_t language_len,
                           uint8_t use_rules, udlex_native_lexicon **out);
 
+/* Why the last OPEN_FAILED on the calling thread happened: UTF-8 text for a
+ * log, empty when there was none. The buffer works as in native_lemma. */
+int32_t udlex_native_open_error(uint8_t *out, size_t out_cap, size_t *out_len);
+
 /* Close a live handle once. NULL is allowed. All reads must finish first. */
 int32_t udlex_native_close(udlex_native_lexicon *lexicon);
 

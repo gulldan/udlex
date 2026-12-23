@@ -31,9 +31,6 @@ pub(super) fn open_regular(path: &Path) -> Result<(File, Metadata)> {
             path,
             "builder inputs must be regular files, not symlinks or special files",
         ),
-        OpenRegularError::Changed => {
-            invalid_input(path, "builder input path changed while it was opened")
-        }
     })
 }
 
@@ -76,7 +73,7 @@ pub(super) fn verify_expected(
     Ok(())
 }
 
-/// Whether a split or table is a non-empty regular file.
+/// Whether an optional split is there and holds anything.
 pub(super) fn exists_nonempty(path: &Path) -> Result<bool> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -142,11 +139,16 @@ pub(super) fn for_each_line(
                 path: path.to_owned(),
                 source,
             })?;
-        if text.is_empty() {
+        // Windows editors start a UTF-8 file with a mark that is not text.
+        let rows = match text.strip_prefix('\u{feff}') {
+            Some(unmarked) if line == 0 => unmarked,
+            _ => &text,
+        };
+        if rows.is_empty() {
             line = line.saturating_add(1);
             visit(line, "")?;
         } else {
-            for logical in text.split_terminator('\r') {
+            for logical in rows.split_terminator('\r') {
                 line = line.saturating_add(1);
                 visit(line, logical)?;
             }

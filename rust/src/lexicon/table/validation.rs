@@ -1,8 +1,8 @@
 //! Cross-file count and identifier validation for parsed tables.
 
 use super::{
-    Entities, Error, Meta, Path, Result, Rule, Strings, Table, Tables, VALUE_WIDTH, da_leaf_values,
-    max_output, table_codec,
+    Error, Meta, Path, Result, Rule, Strings, Table, Tables, VALUE_WIDTH, da_leaf_values, measure,
+    table_codec,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -28,7 +28,7 @@ fn table_stats(table: Option<&Table>, strings: usize) -> TableStats {
             stats
         }
         Table::Map(map) => {
-            let largest = max_output(map.fst().as_fst());
+            let largest = measure(map.fst().as_fst()).map_or(u64::MAX, |(_, largest)| largest);
             TableStats {
                 entries: map.fst().len(),
                 invalid_id: (!valid(largest)).then_some(largest),
@@ -57,6 +57,7 @@ fn validate_lookup_tables(
         ("exact", &tables.exact),
         ("lower", &tables.lower),
         ("external", &tables.external),
+        ("entities", &tables.entities),
     ] {
         let declared = meta.entries.get(name).copied().unwrap_or(0);
         let stats = table_stats(table.as_ref(), strings_len);
@@ -78,21 +79,6 @@ fn validate_lookup_tables(
                 });
             }
         }
-    }
-    Ok(())
-}
-
-fn validate_entity_count(directory: &Path, entities: &Entities, meta: &Meta) -> Result<()> {
-    if !entities.is_ready() {
-        return Ok(());
-    }
-    let declared = meta.entries.get("entities").copied().unwrap_or(0);
-    let observed = entities.for_probe().map_or(0, Table::len);
-    if u64::try_from(observed).ok() != Some(declared) {
-        return Err(Error::Invalid {
-            path: directory.join("entities"),
-            message: format!("contains {observed} entries, metadata declares {declared}"),
-        });
     }
     Ok(())
 }
@@ -198,7 +184,6 @@ pub(in crate::lexicon) fn validate_tables(
         });
     }
     validate_lookup_tables(directory, tables, strings_len, meta)?;
-    validate_entity_count(directory, &tables.entities, meta)?;
     validate_phrase_count(directory, tables.phrases.as_ref(), meta)?;
     validate_rules(directory, tables, strings_len, meta)
 }

@@ -16,6 +16,7 @@ from udlex.bundle import (
     format_accepted,
     format_refusal,
 )
+from udlex.cli import main
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -28,6 +29,14 @@ def _crate_version() -> str:
 
 def test_the_package_reports_the_crate_version() -> None:
     assert udlex.__version__ == _crate_version()
+
+
+def test_the_command_reports_the_same_version(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit, match="0"):
+        main(["--version"])
+    assert capsys.readouterr().out == f"udlex {udlex.__version__}\n"
 
 
 def test_version_is_a_release_number() -> None:
@@ -43,6 +52,21 @@ def test_pyproject_declares_no_version_of_its_own() -> None:
         "so that the crate remains the only place a release number is written"
     )
     assert "version" in pyproject["project"].get("dynamic", ())
+
+
+def test_the_c_library_and_the_citation_name_the_crate_version() -> None:
+    """Neither can inherit it, and a release stops when the C library differs."""
+    capi = tomllib.loads((ROOT / "rust" / "capi" / "Cargo.toml").read_text())
+    assert capi["package"]["version"] == _crate_version()
+    citation = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
+    assert f"\nversion: {_crate_version()}\n" in citation
+
+
+def test_a_program_may_use_a_newer_libc() -> None:
+    """Cargo keeps one libc 0.2 per program, so this library must not pin it."""
+    manifest = tomllib.loads((ROOT / "rust" / "Cargo.toml").read_text())
+    unix = manifest["target"]["cfg(unix)"]["dependencies"]
+    assert not unix["libc"].startswith("=")
 
 
 @pytest.mark.parametrize(

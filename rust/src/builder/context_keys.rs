@@ -15,7 +15,7 @@ use super::corpus::{Line, lemma_of};
 use crate::format::{CONTEXT_NEXT, CONTEXT_PREVIOUS, CONTEXT_UPOS, context_key, neighbours};
 use crate::normalization::{Casing, nfc};
 use crate::probe::context_word;
-use crate::train::into_most_common;
+use crate::train::{into_most_common, validate_key};
 
 /// Feature prefixes in the order the reader asks them.
 const FEATURES: [&str; 3] = [CONTEXT_UPOS, CONTEXT_PREVIOUS, CONTEXT_NEXT];
@@ -141,7 +141,10 @@ impl Observations {
                 continue;
             };
             context_key(&mut key, form, feature, value);
-            keys.push((key.clone(), lemma.to_owned()));
+            // A neighbour may be a line break, which no table can hold.
+            if validate_key(&key).is_ok() {
+                keys.push((key.clone(), lemma.to_owned()));
+            }
         }
         keys
     }
@@ -196,6 +199,16 @@ mod tests {
                 ("стали\u{1f}p:из".to_owned(), "сталь".to_owned()),
                 ("стали\u{1f}n:</s>".to_owned(), "сталь".to_owned()),
             ]
+        );
+    }
+
+    #[test]
+    fn a_neighbour_no_table_can_hold_gives_no_key() {
+        let verb = sentence(&["стали"], &["стать"], &["VERB"]);
+        let noun = sentence(&["\n", "стали"], &["\n", "сталь"], &["SPACE", "NOUN"]);
+        assert_eq!(
+            learned(&[verb.clone(), verb.clone(), verb, noun.clone(), noun]),
+            [("стали\u{1f}u:NOUN".to_owned(), "сталь".to_owned())]
         );
     }
 

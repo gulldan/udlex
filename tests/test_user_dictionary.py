@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import udlex
+from udlex._udlex import _user_dictionary_init
 from udlex.cli import main
 
 if TYPE_CHECKING:
@@ -55,6 +56,40 @@ def _editor(root: Path) -> udlex.UserDictionary:
 
 def _generation(root: Path, iso: str = "eng") -> str:
     return (root / iso / "current").read_text(encoding="utf-8").strip()
+
+
+@pytest.mark.parametrize("dictionary", ["pes", "fas"])
+@pytest.mark.parametrize("stored", [None, "fas"])
+def test_a_language_alias_names_the_overrides_load_looks_for(
+    tmp_path: Path,
+    write_lexicon: Callable[..., None],
+    dictionary: str,
+    stored: str | None,
+) -> None:
+    write_lexicon(
+        tmp_path / "base" / "fa_test",
+        name="fa_test",
+        iso639_3=dictionary,
+        language="Persian",
+        forms={"کتاب": "کتاب"},
+    )
+    root = tmp_path / "user"
+    if stored:  # as udlex 1.0.1 did
+        _user_dictionary_init(str(root), stored, "test", "test")
+    udlex.UserDictionary(root, "fas").set("کتاب", "دفتر", reason="test")
+
+    lexicon = udlex.load(tmp_path / "base", "fas", user_bundle=root)
+    assert lexicon.lemma("کتاب") == "دفتر"
+    command = ["--bundle", str(tmp_path / "base"), "--user-bundle", str(root)]
+    assert main([*command, "user-dict", "status", "fas"]) == 0
+
+
+def test_an_unused_directory_hides_no_overrides_of_an_alias(tmp_path: Path) -> None:
+    root = tmp_path / "user"
+    _user_dictionary_init(str(root), "fas", "test", "test")  # as udlex 1.0.1 did
+    (root / "pes").mkdir()  # what an edit that changes nothing leaves
+
+    assert len(udlex.UserDictionary(root, "pes").history()) == 1
 
 
 def test_init_creates_one_authenticated_empty_generation(
@@ -240,7 +275,7 @@ def test_shared_import_fixtures_conflicts_audit_and_rollback(tmp_path: Path) -> 
     assert not noop.changed
     assert noop.generation == active
     assert len(editor.history()) == history_size
-    with pytest.raises(OSError, match="replace=true"):
+    with pytest.raises(OSError, match='maps to "ACME"; pass replace=true'):
         editor.set("ACME", "Other", reason="conflict")
     assert _generation(user, "rus") == active
     replaced = editor.set("ACME", "Other", replace=True, reason="approved")
@@ -249,6 +284,8 @@ def test_shared_import_fixtures_conflicts_audit_and_rollback(tmp_path: Path) -> 
         editor.set("field", "value", reason="")
     with pytest.raises(OSError, match="actor and reason"):
         editor.set("field", "value", actor=" ", reason="audit")
+    with pytest.raises(OSError, match='"Гугл" and "Google" must contain letters'):
+        editor.set("Гугл", "Google", reason="other script")
     with pytest.raises(OSError, match="iso639_3"):
         udlex.UserDictionary(user, "RU").set("x", "x", reason="invalid ISO")
 
@@ -260,6 +297,27 @@ def test_shared_import_fixtures_conflicts_audit_and_rollback(tmp_path: Path) -> 
     assert last["operation"] == "rollback"
     assert last["rollback_from"] == active
     assert udlex.verify_user_bundle(user).active_entries == 2
+
+
+def test_spaces_around_an_imported_cell_are_not_part_of_the_word(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "spaces.tsv"
+    source.write_text(" kubectls\tkubectl \texact \n", encoding="utf-8")
+    editor = _editor(tmp_path / "user")
+    editor.import_file(source, reason="typed by hand")
+    (entry,) = editor.entries()
+    assert (entry.form, entry.lemma) == ("kubectls", "kubectl")
+
+
+def test_spaces_around_an_override_are_not_part_of_the_word(tmp_path: Path) -> None:
+    editor = _editor(tmp_path / "user")
+    editor.set(" kubectls", "kubectl ", reason="pasted")
+    (entry,) = editor.entries()
+    assert (entry.form, entry.lemma) == ("kubectls", "kubectl")
+    assert editor.remove(" kubectls", reason="pasted").changed
+    editor.set("kubectls\n", "kubectl", reason="a line of a file")
+    assert editor.remove("kubectls\n", reason="a line of a file").changed
 
 
 @pytest.mark.parametrize(
@@ -433,6 +491,74 @@ def test_cli_complete_flow_json_status_stdin_and_negative_atomicity(
     assert udlex.load(layered_base, "eng", user_bundle=user).lemma("DASHBOARDS") == (
         "base-dashboard"
     )
+
+
+def test_cli_reports_a_change_without_reading_older_generations(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "user"
+    editor = _editor(root)
+    editor.set("mice", "mouse", reason="first")
+    older = root / "eng" / ".generations" / _generation(root)
+    editor.set("cats", "cat", reason="second")
+    (older / "entries.tsv").write_text("damaged", encoding="utf-8")
+    command = "user-dict set eng oxen ox --reason third"
+    assert main(["--user-bundle", os.fspath(root), *command.split()]) == 0
+    assert "oxen\tox\texact" in capsys.readouterr().out
+
+
+def test_cli_status_sees_every_casing_a_lowercase_override_answers(
+    tmp_path: Path,
+    write_lexicon: Callable[..., None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    base, user = tmp_path / "base", tmp_path / "user"
+    write_lexicon(
+        base / "xx",
+        name="xx",
+        iso639_3="eng",
+        language="English",
+        forms={"states": "state", "States": "States", "geese": "goose"},
+    )
+    for form, lemma in (("states", "state"), ("geese", "goose")):
+        _editor(user).set(form, lemma, match="lower", reason="plural")
+    roots = ["--bundle", os.fspath(base), "--user-bundle", os.fspath(user)]
+    assert main([*roots, "user-dict", "status", "eng", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["entries"]
+    assert {row["form"]: (row["category"], row["base_lemma"]) for row in rows} == {
+        "states": ("changed_answer", "States"),
+        "geese": ("redundant", "goose"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("iso639_3", "capitals"),
+    [("tur", {"inan": "İnan", "bil": "BİL"}), ("nld", {"ijzeren": "IJzeren"})],
+)
+def test_cli_status_knows_the_capitals_of_the_language(
+    tmp_path: Path,
+    write_lexicon: Callable[..., None],
+    capsys: pytest.CaptureFixture[str],
+    iso639_3: str,
+    capitals: dict[str, str],
+) -> None:
+    base, user = tmp_path / "base", tmp_path / "user"
+    write_lexicon(
+        base / "xx",
+        name="xx",
+        iso639_3=iso639_3,
+        language=iso639_3,
+        forms={form: form for form in [*capitals, *capitals.values()]},
+    )
+    for form in capitals:
+        editor = udlex.UserDictionary(user, iso639_3)
+        editor.set(form, form, match="lower", reason="verb")
+    roots = ["--bundle", os.fspath(base), "--user-bundle", os.fspath(user)]
+    assert main([*roots, "user-dict", "status", iso639_3, "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["entries"]
+    assert {row["form"]: (row["category"], row["base_lemma"]) for row in rows} == {
+        form: ("identity_guard", capital) for form, capital in capitals.items()
+    }
 
 
 def test_cli_requires_separate_user_root_and_env_is_opt_in(

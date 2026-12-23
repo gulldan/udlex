@@ -1,7 +1,8 @@
 use indexmap::{IndexMap, IndexSet};
 
-use crate::rule::{CaseAction, Rule};
+use crate::rule::{CaseAction, CaseKey, MAX_FURTHER_RULES, Rule};
 
+use super::building::{further_key, shorter_suffix};
 use super::{Tables, Thresholds, Variant};
 
 /// Assigns a stable identifier to every distinct string.
@@ -44,8 +45,20 @@ pub(super) fn pack(cut: usize, case: CaseAction, add: u64) -> std::io::Result<u6
     })
 }
 
+/// Refuses a text too long for the 16-bit lengths of a lookup table.
+fn validate_length(text: &str) -> std::io::Result<()> {
+    if text.len() > usize::from(u16::MAX) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("a word may have {} bytes, not {}", u16::MAX, text.len()),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses bytes that delimit the source formats or cannot be trie keys.
-fn validate_key(key: &str) -> std::io::Result<()> {
+pub fn validate_key(key: &str) -> std::io::Result<()> {
+    validate_length(key)?;
     if key.is_empty() || key.contains(['\0', '\t', '\n', '\r']) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -58,7 +71,8 @@ fn validate_key(key: &str) -> std::io::Result<()> {
 }
 
 /// Refuses bytes that would split the newline-delimited string table.
-fn validate_string(value: &str) -> std::io::Result<()> {
+pub fn validate_string(value: &str) -> std::io::Result<()> {
+    validate_length(value)?;
     if value.contains(['\0', '\n', '\r']) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -85,7 +99,7 @@ fn write_sorted(path: &std::path::Path, mut rows: Vec<(&str, u64)>) -> std::io::
             "destination has no parent",
         )
     })?;
-    let temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let temporary = crate::secure_fs::temporary_in(parent)?;
     let mut out = std::io::BufWriter::new(temporary);
     for (key, value) in &rows {
         writeln!(out, "{key}\t{value}")?;
@@ -120,7 +134,7 @@ fn write_entity_sources(
             "destination has no parent",
         )
     })?;
-    let temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let temporary = crate::secure_fs::temporary_in(parent)?;
     let mut out = std::io::BufWriter::new(temporary);
     for (prefix, rows) in [('0', &exact), ('1', &lower)] {
         for (key, value) in rows {
@@ -239,7 +253,7 @@ pub fn write_phrase_source(
         ));
     }
     let path = destination.join("phrases.tsv");
-    let temporary = tempfile::NamedTempFile::new_in(destination)?;
+    let temporary = crate::secure_fs::temporary_in(destination)?;
     let mut out = std::io::BufWriter::new(temporary);
     for (key, pattern) in &sorted {
         writeln!(out, "{key}\t{pattern}")?;
@@ -304,6 +318,10 @@ fn write_lookup_sources(
     Ok(entries)
 }
 
+/// Writes the suffixes that decide something their next shorter one does not.
+///
+/// A reader that misses a suffix tries the next shorter one, so a suffix whose
+/// rules all repeat those of that one changes no answer.
 fn write_rule_source(
     tables: &Tables,
     variant: Variant,
@@ -317,6 +335,23 @@ fn write_rule_source(
     } else {
         &no_rules
     };
+    // `None` is the stop marker, and also what a missing suffix amounts to.
+    let decision = |key: &str| {
+        let bucket = key.as_bytes().first().copied().unwrap_or(b'0');
+        rules
+            .get(key)
+            .filter(|rule| {
+                rule.case != CaseAction::Stop && rule.confidence >= thresholds.for_bucket(bucket)
+            })
+            .map(|rule| (rule.cut, rule.case, rule.add.as_str()))
+    };
+    let further = |key: &str| -> Vec<(&str, _)> {
+        (1..=MAX_FURTHER_RULES)
+            .map_while(|rank| rules.get_key_value(&further_key(key, rank)?))
+            .map(|(key, _)| (key.as_str(), decision(key)))
+            .filter(|(_, decided)| decided.is_some())
+            .collect()
+    };
     let mut rows: Vec<(&str, u64)> = Vec::with_capacity(rules.len());
     for (key, rule) in rules {
         validate_key(key)?;
@@ -327,13 +362,26 @@ fn write_rule_source(
                 format!("rule {key:?} has invalid confidence {}", rule.confidence),
             ));
         }
-        let bucket = key.as_bytes().first().copied().unwrap_or(b'0');
-        let packed = if rule.confidence >= thresholds.for_bucket(bucket) {
-            pack(rule.cut, rule.case, strings.intern(&rule.add))?
-        } else {
-            pack(0, CaseAction::Stop, strings.intern(""))?
-        };
-        rows.push((key, packed));
+        if key.as_bytes().first() > Some(&CaseKey::MidSentenceCapital.byte()) {
+            continue; // Written below, with the likeliest rule of its suffix.
+        }
+        let mut own = further(key);
+        own.insert(0, (key, decision(key)));
+        let shorter = std::iter::successors(shorter_suffix(key), |key| shorter_suffix(key))
+            .find(|key| rules.contains_key(key))
+            .unwrap_or_default();
+        let inherited = std::iter::once(decision(&shorter))
+            .chain(further(&shorter).into_iter().map(|(_, decided)| decided));
+        if own.iter().map(|(_, decided)| *decided).eq(inherited) {
+            continue;
+        }
+        for (key, decided) in own {
+            let packed = match decided {
+                Some((cut, case, add)) => pack(cut, case, strings.intern(add))?,
+                None => pack(0, CaseAction::Stop, strings.intern(""))?,
+            };
+            rows.push((key, packed));
+        }
     }
     write_sorted(&destination.join("rules.tsv"), rows)
 }
@@ -342,18 +390,18 @@ fn write_string_source(
     destination: &std::path::Path,
     strings: &StringTable,
 ) -> std::io::Result<usize> {
-    let string_path = destination.join("strings.txt");
-    let mut temporary = tempfile::NamedTempFile::new_in(destination)?;
-    {
-        use std::io::Write as _;
-        for item in &strings.items {
-            validate_string(item)?;
-            writeln!(temporary, "{item}")?;
-        }
-        temporary.as_file_mut().sync_all()?;
+    use std::io::Write as _;
+
+    let temporary = crate::secure_fs::temporary_in(destination)?;
+    let mut out = std::io::BufWriter::new(temporary);
+    for item in &strings.items {
+        validate_string(item)?;
+        writeln!(out, "{item}")?;
     }
-    temporary
-        .persist(&string_path)
+    out.flush()?;
+    out.into_inner()
+        .map_err(std::io::IntoInnerError::into_error)?
+        .persist(destination.join("strings.txt"))
         .map_err(|error| error.error)?;
     Ok(strings.items.len())
 }

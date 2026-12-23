@@ -20,12 +20,17 @@ Builder sources of a generation:
 ``meta.json``    Provenance and table sizes.
 ===============  ============================================================
 
-``udlex.compile_bundle`` encodes each lookup table in its smallest codec
-(``.da``, ``.map``, ``.inline``, or ``.hybrid`` for ``exact``/``lower``),
-records the choice under ``codecs`` and writes ``strings.idx`` (``u32``
-offsets for memory-mapping ``strings.txt``). ``phrases.inline`` and the rule
-files have fixed encodings. Entity exact/lower keys share one table under
+``udlex.compile_bundle`` encodes ``exact``, ``lower`` and ``external`` as
+``.hybrid`` and ``entities`` as the cheapest of ``.da``, ``.map`` and
+``.inline``, records the choice under ``codecs`` and writes ``strings.idx``
+(``u32`` offsets for memory-mapping ``strings.txt``). ``phrases.inline`` and the
+rule files have fixed encodings. Entity exact/lower keys share one table under
 disjoint namespaces (``entity_encoding = "namespaced-v1"``).
+
+Keys are NFC. Case follows the language as in ICU: Turkish for ``tur`` and
+``ota``, Azerbaijani for ``aze`` and ``azb``, Greek for ``ell`` and ``grc``,
+Armenian for ``hye`` and ``hyw``, Lithuanian for ``lit``, Dutch for ``nld``, the
+default for every other code.
 
 A build writes one format number, :data:`FORMAT_VERSION`; a reader accepts
 :data:`FORMAT_RANGE`. Neither is the core's or a dictionary wheel's version.
@@ -40,18 +45,29 @@ A rule is packed into one unsigned 64-bit integer:
 
 Confidence is not stored: a rule below its bucket's threshold is written as a
 stop marker, not deleted, so the reader gives up instead of falling back to a
-vaguer rule.
+vaguer rule. A suffix whose words are their own lemma holds one too.
+
+Bucket ``0`` is for a form whose first character lowercasing leaves as it is,
+digits and scripts without case included, ``1`` for a capital that opens the
+sentence, ``2`` for any other capital. The longest suffix of the lowercased form
+that has a rule decides. A form without a letter is never guessed. A rule that
+cuts more characters than the form has or gives an empty lemma counts as a stop
+marker.
+
+Buckets ``0`` to ``2`` hold the likeliest rule of a suffix. The next rules follow
+under the bucket plus 3, plus 6 and so on. A reader takes the first rule that
+leaves three characters of the word and gives a lemma that ``exact`` or
+``external`` lists as its own lemma, else the likeliest. Readers up to 1.0.1 see
+the likeliest only.
 """
 
 from __future__ import annotations
 
-import math
 import stat
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
 from udlex._io import (
-    _is_reparse_point,
     is_sha256_hex,
     read_bounded_regular,
     strict_json_loads,
@@ -216,26 +232,25 @@ def active_directory(source: Path) -> Path:
     return _resolve_active(source)[0]
 
 
-def _real_directory(path: Path, description: str) -> None:
-    """Require a concrete directory rather than a followed symlink."""
-    value = path.lstat()
-    reparse = _is_reparse_point(value)
-    if not stat.S_ISDIR(value.st_mode) or stat.S_ISLNK(value.st_mode) or reparse:
-        msg = f"{path}: {description} must be a real directory"
+def _require_directory(path: Path, description: str) -> None:
+    if not stat.S_ISDIR(path.stat().st_mode):
+        msg = f"{path}: {description} must be a directory"
         raise BundleMetadataError(msg)
 
 
 def _resolve_active(source: Path) -> tuple[Path, str | None]:
     """Resolve ``current`` with the same fail-closed rules as the Rust reader."""
-    _real_directory(source, "lexicon root")
+    _require_directory(source, "lexicon root")
     current = source / "current"
     try:
         payload = read_bounded_regular(
-            current,
+            current.resolve(),
             129,
             description="generation pointer",
         )
     except FileNotFoundError:
+        if current.is_symlink():
+            raise
         return source, None
     except OSError as error:
         msg = f"{current}: current must be a regular text file no larger than 129 bytes"
@@ -247,12 +262,12 @@ def _resolve_active(source: Path) -> tuple[Path, str | None]:
         raise BundleMetadataError(msg) from None
     generation = raw.rstrip("\r\n")
     if not valid_generation_name(generation) or raw.strip() != generation:
-        msg = f"{current}: invalid generation identifier {raw!r}"
+        msg = f"{current}: invalid generation identifier"
         raise BundleMetadataError(msg)
     generations = source / ".generations"
     candidate = source / ".generations" / generation
-    _real_directory(generations, "generations path")
-    _real_directory(candidate, "generation path")
+    _require_directory(generations, "generations path")
+    _require_directory(candidate, "generation path")
     return candidate, generation
 
 
@@ -282,7 +297,7 @@ def read_meta(source: Path) -> LexiconMeta:  # noqa: C901, PLR0912, PLR0915
     path = active / "meta.json"
     try:
         metadata = read_bounded_regular(
-            path,
+            path.resolve(),
             4 * 1024 * 1024,
             description="bundle metadata",
         )
@@ -364,7 +379,7 @@ def read_meta(source: Path) -> LexiconMeta:  # noqa: C901, PLR0912, PLR0915
         msg = f"{path}: entries contradict variant {variant!r}"
         raise BundleMetadataError(msg)
     selected_on = payload.get("selected_on")
-    if selected_on not in {None, "dev", "train-cv"}:
+    if selected_on not in (None, "dev", "train-cv"):
         msg = f"{path}: field 'selected_on' must be 'dev', 'train-cv', or null"
         raise BundleMetadataError(msg)
 
@@ -384,9 +399,7 @@ def read_meta(source: Path) -> LexiconMeta:  # noqa: C901, PLR0912, PLR0915
     shares: dict[str, float | None] = {}
     for name in ("accuracy", "baseline"):
         value = nullable_number(name, int | float)
-        if value is not None and (
-            not math.isfinite(float(value)) or not 0.0 <= float(value) <= 1.0
-        ):
+        if value is not None and not 0.0 <= value <= 1.0:
             msg = f"{path}: field {name!r} must be between 0 and 1"
             raise BundleMetadataError(msg)
         shares[name] = None if value is None else float(value)
@@ -474,8 +487,7 @@ def _traffic_mapping(path: Path, value: object) -> dict[str, float]:
         if (
             isinstance(number, bool)
             or not isinstance(number, int | float)
-            or not math.isfinite(float(number))
-            or not 0.0 <= float(number) <= 1.0
+            or not 0.0 <= number <= 1.0
         ):
             msg = f"{path}: invalid traffic entry {key!r}"
             raise BundleMetadataError(msg)
@@ -496,12 +508,12 @@ def _codec_mapping(
         raise BundleMetadataError(msg)
     codecs: dict[str, str] = {}
     for name, codec in value.items():
-        if name not in {"exact", "lower", "external", "entities"} or codec not in {
+        if name not in {"exact", "lower", "external", "entities"} or codec not in (
             "da",
             "map",
             "inline",
             "hybrid",
-        }:
+        ):
             msg = f"{path}: invalid codec {name!r}: {codec!r}"
             raise BundleMetadataError(msg)
         codecs[str(name)] = str(codec)

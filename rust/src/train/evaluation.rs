@@ -1,5 +1,3 @@
-use std::cell::Cell;
-
 use crate::format::{Candidate, CandidateProfile, SelectionEvidence, SelectionSample};
 use crate::normalization::nfc;
 use crate::probe::{self, Source};
@@ -40,48 +38,45 @@ pub fn score(view: &View<'_>, gold: &[Graded]) -> Option<Score> {
     })
 }
 
-#[derive(Clone, Copy)]
 struct AccuracyTrace {
-    rule: Option<(u8, f64)>,
-    active_correct: bool,
-    stopped_correct: bool,
+    /// Whether the token is right at each value of [`CONFIDENCE_GRID`].
+    correct: [bool; CONFIDENCE_GRID.len()],
     /// Whether this token falls in the bucket the proper-noun gate governs.
     mid_sentence_capital: bool,
 }
 
-impl AccuracyTrace {
-    fn correct_at(self, thresholds: Thresholds) -> bool {
-        self.rule
-            .map_or(self.active_correct, |(bucket, confidence)| {
-                // The View predicate verbatim, NaN behaviour included.
-                if confidence < thresholds.for_bucket(bucket) {
-                    self.stopped_correct
-                } else {
-                    self.active_correct
-                }
-            })
-    }
-}
-
-/// Records everything threshold tuning can change in one real probe.
+/// Records everything threshold tuning can change.
 ///
-/// A confidence gate affects only the first (longest) suffix rule the shared
-/// probe finds. Below the gate that rule answers; above it the stop marker
-/// returns the original token. Lookup answers never depend on the threshold.
+/// Lookup answers never depend on the threshold, so a token is probed again for
+/// the next value only while a rule answers it.
 fn accuracy_traces(tables: &Tables, development: &[Graded]) -> Vec<AccuracyTrace> {
-    let observer = Cell::new(None);
-    let view = View::with_rule_observer(tables, Thresholds::default(), Variant::Full, &observer);
+    let views = CONFIDENCE_GRID.map(|value| {
+        let thresholds = Thresholds {
+            general: value,
+            proper_noun: value,
+        };
+        View::new(tables, thresholds, Variant::Full)
+    });
     development
         .iter()
         .filter_map(|token| {
-            let lemma = token.lemma.as_deref()?;
-            observer.set(None);
-            let answer = view.lemma(&token.form, token.sentence_initial);
-            let gold = nfc(lemma);
+            let gold = nfc(token.lemma.as_deref()?);
+            let mut settled = None;
+            let correct = views.each_ref().map(|view| {
+                settled.unwrap_or_else(|| {
+                    let answer = probe::lemma_with_info(
+                        view,
+                        &token.form,
+                        token.sentence_initial,
+                        probe::Options::default(),
+                    );
+                    let correct = nfc(&answer.lemma) == gold;
+                    settled = (answer.source != Source::Rule).then_some(correct);
+                    correct
+                })
+            });
             Some(AccuracyTrace {
-                rule: observer.get(),
-                active_correct: nfc(&answer) == gold,
-                stopped_correct: nfc(&token.form) == gold,
+                correct,
                 mid_sentence_capital: CaseKey::of(&token.form, token.sentence_initial)
                     == MidSentenceCapital,
             })
@@ -109,14 +104,10 @@ pub fn tune(tables: &Tables, development: &[Graded]) -> Thresholds {
     // threshold wins, and the grid is ascending, so a plain `>` gets there.
     let mut general = CONFIDENCE_GRID[0];
     let mut best = f64::NEG_INFINITY;
-    for value in CONFIDENCE_GRID {
-        let thresholds = Thresholds {
-            general: value,
-            proper_noun: value,
-        };
+    for (index, value) in CONFIDENCE_GRID.into_iter().enumerate() {
         let hits = traces
             .iter()
-            .filter(|trace| trace.correct_at(thresholds))
+            .filter(|trace| trace.correct.get(index) == Some(&true))
             .count();
         let measured = hits as f64 / traces.len() as f64;
         if measured > best {
@@ -138,14 +129,10 @@ pub fn tune(tables: &Tables, development: &[Graded]) -> Thresholds {
 
     let mut proper_noun = CONFIDENCE_GRID[0];
     let mut best = f64::NEG_INFINITY;
-    for value in CONFIDENCE_GRID {
-        let thresholds = Thresholds {
-            general,
-            proper_noun: value,
-        };
+    for (index, value) in CONFIDENCE_GRID.into_iter().enumerate() {
         let hits = traces
             .iter()
-            .filter(|trace| trace.mid_sentence_capital && trace.correct_at(thresholds))
+            .filter(|trace| trace.mid_sentence_capital && trace.correct.get(index) == Some(&true))
             .count();
         let measured = hits as f64 / bucket_count as f64;
         if measured > best {
@@ -173,6 +160,7 @@ pub fn measure(
     sample: SelectionSample,
 ) -> Option<SelectionEvidence> {
     let full = View::new(tables, thresholds, Variant::Full);
+    let corpus = View::new(tables, thresholds, Variant::Corpus);
     let corpus_rules = View::new(tables, thresholds, Variant::Rules);
     let mut hits = [0_u64; Variant::CANDIDATES.len()];
     let mut ner_hits = [0_u64; Variant::CANDIDATES.len()];
@@ -196,16 +184,15 @@ pub fn measure(
             probe::Options::default(),
         );
         let full_correct = nfc(&answer.lemma) == expected;
-        let (correct, ner_correct) =
-            candidate_rows(answer.source, identity_correct, full_correct, || {
-                let rules_answer = probe::lemma_with_info(
-                    &corpus_rules,
-                    &token.form,
-                    token.sentence_initial,
-                    probe::Options::default(),
-                );
-                nfc(&rules_answer.lemma) == expected
-            });
+        let correct_in =
+            |view: &View<'_>| nfc(&view.lemma(&token.form, token.sentence_initial)) == expected;
+        let (correct, ner_correct) = candidate_rows(
+            answer.source,
+            identity_correct,
+            full_correct,
+            || correct_in(&corpus),
+            || correct_in(&corpus_rules),
+        );
         for (((total, ner), apart), (main, without_rules)) in hits
             .iter_mut()
             .zip(ner_hits.iter_mut())
@@ -241,12 +228,14 @@ pub fn measure(
 /// Both correctness rows of one token — rules on, then rules off — read from
 /// the stage that answered the shared full probe.
 ///
-/// `rules_correct` is the one extra probe, needed only after an external hit,
-/// for the `rules` candidate that lacks the external table.
+/// The two extra probes are for the candidates without the external table:
+/// `corpus` may hold its word in another spelling, `rules` answers it by rule
+/// and knows fewer lemmas.
 fn candidate_rows(
     source: Source,
     identity_correct: bool,
     full_correct: bool,
+    corpus_correct: impl FnOnce() -> bool,
     rules_correct: impl FnOnce() -> bool,
 ) -> (
     [bool; Variant::CANDIDATES.len()],
@@ -263,27 +252,30 @@ fn candidate_rows(
             ];
             (row, row)
         }
-        Source::External | Source::ExternalLower => (
-            [
-                identity_correct,
-                identity_correct,
-                rules_correct(),
-                full_correct,
-                full_correct,
-            ],
-            [
-                identity_correct,
-                identity_correct,
-                identity_correct,
-                full_correct,
-                full_correct,
-            ],
-        ),
+        Source::External | Source::ExternalLower => {
+            let corpus_correct = corpus_correct();
+            (
+                [
+                    identity_correct,
+                    corpus_correct,
+                    rules_correct(),
+                    full_correct,
+                    full_correct,
+                ],
+                [
+                    identity_correct,
+                    corpus_correct,
+                    corpus_correct,
+                    full_correct,
+                    full_correct,
+                ],
+            )
+        }
         Source::Rule => (
             [
                 identity_correct,
                 identity_correct,
-                full_correct,
+                rules_correct(),
                 identity_correct,
                 full_correct,
             ],
@@ -314,14 +306,14 @@ fn array<T>(items: impl Iterator<Item = T>) -> Option<[T; Variant::CANDIDATES.le
     collected.try_into().ok()
 }
 
-/// Scores every candidate configuration and returns the one that ships.
+/// Scores every candidate configuration and returns the one proven best.
 ///
-/// Candidates are ordered simplest first and a later one must be **strictly**
-/// better to displace the one before it, so a tie always resolves towards fewer
-/// bytes and fewer ways to be wrong. Being better than the incumbent is not
-/// enough on its own: the acceptance rule also makes a candidate clear plain
-/// copying by more than the sample's own binomial error, so the returned
-/// configuration is never worse than copying on the data that chose it.
+/// Candidates are ordered simplest first. A later one displaces the one before
+/// it when it is better by more than the noise between the two or, within that
+/// noise, answers more tokens right without suffix rules; a tie in both keeps
+/// the simpler. The acceptance rule also makes a candidate clear plain copying
+/// by more than the sample's own binomial error, so the returned configuration
+/// is never worse than copying on the data that chose it.
 #[must_use]
 pub fn choose(
     tables: &Tables,
@@ -577,6 +569,16 @@ mod tests {
                 },
             );
         }
+        // A further rule of `-gs`; only the dictionary knows the lemma it leads to.
+        rules.insert(
+            "3gs".to_owned(),
+            Trained {
+                cut: 2,
+                add: String::new(),
+                case: CaseAction::Lower,
+                confidence: 0.9,
+            },
+        );
         let mut tables = Tables {
             casing: Casing::Root,
             rules,
@@ -588,13 +590,30 @@ mod tests {
         tables
             .external
             .insert("borrowed".to_owned(), "borrow".to_owned());
+        tables.external.insert("wi".to_owned(), "wi".to_owned());
         // A corpus row can shadow the same suffix rule that Full reaches only
         // after an external miss. This guards the source-based shortcut in
         // `choose`: `Corpus` must keep its own lookup answer here.
         tables
             .exact
             .insert("cats".to_owned(), "corpus-cat".to_owned());
+        // Words that the corpus holds in another spelling.
+        tables.exact.insert("it's".to_owned(), "it".to_owned());
+        tables.exact.insert("плато".to_owned(), "плато".to_owned());
+        tables
+            .external
+            .insert("плато\u{301}".to_owned(), "плата".to_owned());
         let mut development = vec![
+            Graded {
+                form: "it\u{2019}s".to_owned(),
+                lemma: Some("it".to_owned()),
+                sentence_initial: false,
+            },
+            Graded {
+                form: "плато\u{301}".to_owned(),
+                lemma: Some("плато".to_owned()),
+                sentence_initial: false,
+            },
             Graded {
                 form: "cats".to_owned(),
                 lemma: Some("corpus-cat".to_owned()),
@@ -613,6 +632,11 @@ mod tests {
             Graded {
                 form: "borrowed".to_owned(),
                 lemma: Some("borrow".to_owned()),
+                sentence_initial: false,
+            },
+            Graded {
+                form: "wigs".to_owned(),
+                lemma: Some("wi".to_owned()),
                 sentence_initial: false,
             },
         ];
@@ -706,6 +730,35 @@ mod tests {
             }
         );
         assert_eq!(fitted, brute_force_tune(&tables, &initial));
+    }
+
+    /// The rule of `-s` guesses at the typed spelling before the stored one answers.
+    #[test]
+    fn a_word_stored_in_another_spelling_does_not_depend_on_the_gate() {
+        let mut tables = Tables {
+            casing: Casing::Root,
+            ..Tables::default()
+        };
+        tables.exact.insert("it's".to_owned(), "it".to_owned());
+        tables.rules.insert(
+            "0s".to_owned(),
+            Trained {
+                cut: 1,
+                add: String::new(),
+                case: CaseAction::Lower,
+                confidence: 0.7,
+            },
+        );
+        let row = |form: &str, lemma: &str| Graded {
+            form: form.to_owned(),
+            lemma: Some(lemma.to_owned()),
+            sentence_initial: false,
+        };
+        let mut development = vec![row("it\u{2019}s", "it"); 3];
+        development.extend(vec![row("dogs", "dogs"); 2]);
+        let fitted = tune(&tables, &development);
+        assert!((fitted.general - 0.8).abs() < f64::EPSILON, "{fitted:?}");
+        assert_eq!(fitted, brute_force_tune(&tables, &development));
     }
 
     #[test]

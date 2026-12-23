@@ -1,9 +1,13 @@
+use std::path::PathBuf;
+
 use pyo3::prelude::*;
 
-use crate::format::{SpanCase, SpanMultiword, TokenCase};
+use crate::format::TokenCase;
 use crate::lexicon::{self, RuntimeLexicon};
 use crate::probe::Options;
 
+use super::super::support::{parse_span_case, parse_span_multiword, parse_token_case};
+use super::super::user_dictionary::_user_dictionary_code;
 use super::{Lexicon, to_py};
 
 /// One atomic configuration for both Python loading entry points.
@@ -28,7 +32,7 @@ impl<'a> RuntimeConfig<'a> {
         use_exact: bool,
         use_lower: bool,
         use_exact_lower: bool,
-        use_external_lower: bool,
+        use_external_lower: Option<bool>,
         use_entities: bool,
         use_entities_lower: Option<bool>,
         use_user: bool,
@@ -47,7 +51,10 @@ impl<'a> RuntimeConfig<'a> {
                 use_lower,
                 use_exact_lower,
                 use_external,
-                use_external_lower,
+                use_external_lower: match use_external_lower {
+                    Some(value) => value,
+                    None => use_external,
+                },
                 use_rules,
                 protected,
             },
@@ -63,44 +70,32 @@ impl<'a> RuntimeConfig<'a> {
         self,
         py: Python<'_>,
         mut base: lexicon::Lexicon,
-        user_bundle: Option<&str>,
+        user_bundle: Option<PathBuf>,
     ) -> PyResult<Lexicon> {
         let user = user_bundle
             .map(|root| {
-                py.detach(|| crate::UserDictionary::open_from_bundle(root, &base.meta().iso639_3))
-                    .map_err(|error| to_py(&error))
+                py.detach(|| {
+                    let code = _user_dictionary_code(root.clone(), &base.meta().iso639_3);
+                    crate::UserDictionary::open_from_bundle(root, code)
+                })
+                .map_err(|error| to_py(&error))
             })
             .transpose()?
             .flatten();
         let mut options = self.options;
         options.use_entities_lower = self.use_entities_lower.unwrap_or(false);
         if let Some(value) = self.token_case {
-            let policy = TokenCase::parse(value).ok_or_else(|| {
-                pyo3::exceptions::PyValueError::new_err(format!(
-                    "token_case must be \"keep\" or \"surface\", got {value:?}"
-                ))
-            })?;
-            base.set_surface_case(policy == TokenCase::Surface);
+            base.set_surface_case(parse_token_case(value)? == TokenCase::Surface);
         }
         let span_lower = self
             .use_entities_lower
             .unwrap_or_else(|| base.span_options().use_entities_lower);
         let mut conventions = base.span_conventions();
         if let Some(value) = self.span_case {
-            let policy = SpanCase::parse(value).ok_or_else(|| {
-                pyo3::exceptions::PyValueError::new_err(format!(
-                    "span_case must be \"transfer\" or \"verbatim\", got {value:?}"
-                ))
-            })?;
-            conventions.case_transfer = policy.transfers();
+            conventions.case_transfer = parse_span_case(value)?.transfers();
         }
         if let Some(value) = self.span_multiword {
-            let policy = SpanMultiword::parse(value).ok_or_else(|| {
-                pyo3::exceptions::PyValueError::new_err(format!(
-                    "span_multiword must be \"identity\", \"compose\" or \"head\", got {value:?}"
-                ))
-            })?;
-            conventions.multiword = policy;
+            conventions.multiword = parse_span_multiword(value)?;
         }
         base.set_span_conventions(conventions);
         if let Some(mut rows) = self.phrase_patterns {

@@ -105,7 +105,8 @@ def external_provenance(lexicon: Path, tables: Path, order: list[str]) -> dict:
     the one the build took it from. The runtime gives the shipped lemma; one
     that differs from the dictionary's was respelled from treebank lemmas by
     the lemma adapter or the compound marker, or kept as the form by the
-    engine's guard against a lemma in another script.
+    engine's guard against a lemma in another script. The case of a name is put
+    on after the lookup, so it changes no row.
     """
     generation = lexicon / ".generations" / (lexicon / "current").read_text().strip()
     lex = udlex.Lexicon(
@@ -116,6 +117,7 @@ def external_provenance(lexicon: Path, tables: Path, order: list[str]) -> dict:
         use_exact_lower=False,
         use_rules=False,
         use_external_lower=False,
+        token_case="keep",  # noqa: S106 - not a password
     )
     streams = [lines_of(tables / f"{name}.tsv") for name in order]
     heads = [next(s, None) for s in streams]
@@ -294,7 +296,7 @@ def notice(entry: dict, conditions: str | None) -> bytes:
                 lines.append(f"{part['rows']} external rows come from this source.")
             if part.get("changed_lemmas"):
                 why = "the script guard kept the form"
-                if entry["options"]:
+                if entry["options"].keys() - {"token_case"}:
                     why = "respelled with edits learned from the treebank, or " + why
                 lines.append(
                     f"{part['changed_lemmas']} of them answer differently: {why}."

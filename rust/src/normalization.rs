@@ -8,10 +8,13 @@ use std::borrow::Cow;
 use icu_casemap::CaseMapper;
 use icu_casemap::options::TitlecaseOptions;
 use icu_locale_core::{LanguageIdentifier, langid};
-use icu_properties::CodePointSetData;
-use icu_properties::props::{ChangesWhenLowercased, Script};
+use icu_properties::props::Script;
 use icu_properties::script::ScriptWithExtensions;
-use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc, is_nfc_quick};
+use unicode_normalization::char::{canonical_combining_class, compose, decompose_canonical};
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
+
+#[cfg(kani)]
+mod proofs;
 
 const SCRIPT_PROFILE_WORDS: usize = 4;
 const SCRIPT_PROFILE_BITS: usize = u64::BITS as usize;
@@ -109,6 +112,10 @@ pub enum Casing {
     Armenian,
     /// Dutch IJ title casing.
     Dutch,
+    /// Persian letters, for which Arabic keyboards have look-alikes.
+    Persian,
+    /// Romanian letters, which older fonts write with a cedilla.
+    Romanian,
 }
 
 impl Casing {
@@ -122,6 +129,8 @@ impl Casing {
             "ell" | "grc" => Self::Greek,
             "hye" | "hyw" => Self::Armenian,
             "nld" => Self::Dutch,
+            "brh" | "ckb" | "kas" | "pes" | "urd" => Self::Persian,
+            "ron" => Self::Romanian,
             _ => Self::Root,
         }
     }
@@ -129,13 +138,26 @@ impl Casing {
     /// ICU locale identifier for this mapping.
     const fn language(self) -> LanguageIdentifier {
         match self {
-            Self::Root => langid!("und"),
+            Self::Root | Self::Persian | Self::Romanian => langid!("und"),
             Self::Turkish => langid!("tr"),
             Self::Azerbaijani => langid!("az"),
             Self::Lithuanian => langid!("lt"),
             Self::Greek => langid!("el"),
             Self::Armenian => langid!("hy"),
             Self::Dutch => langid!("nl"),
+        }
+    }
+
+    /// The letter of the language that a look-alike is typed for.
+    pub const fn own_letter(self, letter: char) -> char {
+        match (self, letter) {
+            (Self::Persian, '\u{643}') => '\u{6A9}',
+            (Self::Persian, '\u{64A}') => '\u{6CC}',
+            (Self::Romanian, '\u{15E}') => '\u{218}',
+            (Self::Romanian, '\u{15F}') => '\u{219}',
+            (Self::Romanian, '\u{162}') => '\u{21A}',
+            (Self::Romanian, '\u{163}') => '\u{21B}',
+            _ => letter,
         }
     }
 
@@ -153,23 +175,57 @@ impl Casing {
         if !has_lowercase_mapping(text) {
             return Cow::Borrowed(text);
         }
-        match CaseMapper::new().lowercase_to_string(text, &self.language()) {
+        let mapper = CaseMapper::new();
+        // Letters change one by one, unless the language or the end of the word
+        // has a say.
+        if matches!(
+            self,
+            Self::Root | Self::Dutch | Self::Armenian | Self::Persian | Self::Romanian
+        ) && !text.contains(['Σ', 'İ'])
+        {
+            let letters = text.chars().map(|letter| mapper.simple_lowercase(letter));
+            return Cow::Owned(into_nfc(letters.collect()));
+        }
+        match mapper.lowercase_to_string(text, &self.language()) {
             Cow::Borrowed(value) => Cow::Borrowed(value),
-            Cow::Owned(value) => Cow::Owned(nfc(&value).into_owned()),
+            Cow::Owned(value) => Cow::Owned(into_nfc(value)),
         }
     }
 
     /// Applies title casing to a lowercase candidate.
     #[must_use]
     pub fn title(self, text: &str) -> String {
-        let mapped = CaseMapper::new()
+        let mapper = CaseMapper::new();
+        let mut rest = text.chars();
+        let first = rest.next().unwrap_or_default();
+        let capital = mapper.simple_titlecase(first);
+        let tailored = match self {
+            Self::Root | Self::Lithuanian | Self::Armenian | Self::Persian | Self::Romanian => {
+                false
+            }
+            Self::Turkish | Self::Azerbaijani => first == 'i',
+            Self::Dutch => text.starts_with("ij"),
+            Self::Greek => true,
+        };
+        // Most words change in their first character only.
+        if capital != first
+            && !tailored
+            && !has_lowercase_mapping(text)
+            && none_flagged(text.as_bytes(), &COMPOSING, |_| false)
+        {
+            let mut title = String::with_capacity(text.len());
+            title.push(capital);
+            title.push_str(rest.as_str());
+            return title;
+        }
+        let title = mapper
             .titlecase_segment_with_only_case_data_to_string(
                 text,
                 &self.language(),
                 TitlecaseOptions::default(),
             )
             .into_owned();
-        into_nfc(mapped)
+        into_nfc(title)
     }
 
     /// Applies uppercase casing to a lowercase candidate.
@@ -182,48 +238,41 @@ impl Casing {
     }
 }
 
-/// Whether no byte sequence can start a character with the property in
-/// `two` (two-byte characters, both bytes) / `wide` (lead byte only).
+/// Whether no character starts with two bytes in `blocks` or is one of `ascii`.
 ///
 /// Conservative: flagged text falls through to the exact check.
-// `index` stays within `bytes.len() + 3` and `byte >= 0xE0` before the
-// subtraction; this is the crate's hottest loop, so no saturating ops.
-#[allow(clippy::arithmetic_side_effects)]
-fn none_flagged(bytes: &[u8], two: &[u64; 30], wide: u32, ascii: impl Fn(u8) -> bool) -> bool {
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        index += 1;
+// The crate's hottest loop. It moves on by branches, which the processor
+// predicts: a step worked out from the first byte would make every character
+// wait for the one before it.
+fn none_flagged(bytes: &[u8], blocks: &[u64; 51], ascii: impl Fn(u8) -> bool) -> bool {
+    let mut rest = bytes.iter();
+    while let Some(&byte) = rest.next() {
         if byte < 0x80 {
             if ascii(byte) {
                 return false;
             }
             continue;
         }
-        if byte < 0xE0 {
-            let (Some(&next), Some(&row)) = (
-                bytes.get(index),
-                two.get(usize::from(byte.wrapping_sub(0xC2))),
-            ) else {
-                return false;
-            };
-            index += 1;
-            if row & (1_u64 << (next & 0x3F)) != 0 {
-                return false;
-            }
-            continue;
-        }
-        if (wide >> (byte - 0xE0)) & 1 != 0 {
+        let (Some(&next), Some(&row)) = (
+            rest.next(),
+            blocks.get(usize::from(byte.wrapping_sub(0xC2))),
+        ) else {
+            return false;
+        };
+        if row & (1_u64 << (next & 0x3F)) != 0 {
             return false;
         }
-        index += if byte < 0xF0 { 2 } else { 3 };
+        if byte >= 0xE0 && (rest.next().is_none() || byte >= 0xF0 && rest.next().is_none()) {
+            return false;
+        }
     }
     true
 }
 
-/// Second bytes that make a two-byte character composable, per lead byte
-/// `0xC2..=0xDF`: bit `n` stands for the continuation byte `0x80 | n`.
+/// Second bytes that can start a composable character, per lead byte
+/// `0xC2..=0xF4`: bit `n` stands for the continuation byte `0x80 | n`.
 /// `byte_tables_match_unicode` checks every table here against Unicode data.
-const COMPOSING_TWO: [u64; 30] = [
+const COMPOSING: [u64; 51] = [
     0x0000_0000_0000_0000, // 0xC2
     0x0000_0000_0000_0000, // 0xC3
     0x0000_0000_0000_0000, // 0xC4
@@ -254,15 +303,43 @@ const COMPOSING_TWO: [u64; 30] = [
     0x0000_0000_0000_07ff, // 0xDD
     0x0000_0000_0000_0000, // 0xDE
     0x200f_f800_0000_0000, // 0xDF
+    0xffbf_ffff_0000_0000, // 0xE0
+    0xe089_ff14_9000_20e5, // 0xE1
+    0x00a8_0800_0000_1019, // 0xE2
+    0x0000_0000_0000_0005, // 0xE3
+    0x0000_0000_0000_0000, // 0xE4
+    0x0000_0000_0000_0000, // 0xE5
+    0x0000_0000_0000_0000, // 0xE6
+    0x0000_0000_0000_0000, // 0xE7
+    0x0000_0000_0000_0000, // 0xE8
+    0x0000_0000_0000_0000, // 0xE9
+    0x0000_8cf9_0e00_0000, // 0xEA
+    0x0000_0000_0000_0000, // 0xEB
+    0x0000_0000_0000_0000, // 0xEC
+    0x0000_0000_0000_0000, // 0xED
+    0x0000_0000_0000_0000, // 0xEE
+    0x0100_3ff0_0000_0000, // 0xEF
+    0x0000_8000_6843_0000, // 0xF0
+    0x0000_0000_0000_0000, // 0xF1
+    0x0000_0000_0000_0000, // 0xF2
+    0x0000_0000_0000_0000, // 0xF3
+    0x0000_0000_0000_0000, // 0xF4
 ];
 
-/// Lead bytes `0xE0..=0xFF` that can start a composable three- or four-byte
-/// character, one bit each.
-const COMPOSING_WIDE: u32 = 0x0001_840f;
+/// [`COMPOSING`] with the characters of [`varies_in_spelling`].
+const SPECIAL: [u64; 51] = {
+    let mut blocks = COMPOSING;
+    blocks[0] |= 1 << (0xAD & 0x3F);
+    blocks[0xCA - 0xC2] |= 1 << (0xBB & 0x3F) | 1 << (0xBC & 0x3F);
+    blocks[0xD8 - 0xC2] |= 1 << (0x9C & 0x3F);
+    blocks[0xE2 - 0xC2] |= 1 << (0x80 & 0x3F) | 1 << (0x81 & 0x3F);
+    blocks[0xEF - 0xC2] |= 1 << (0xBB & 0x3F);
+    blocks
+};
 
-/// Second bytes of the two-byte characters lowercasing changes, laid out like
-/// [`COMPOSING_TWO`].
-const CASE_MAPPED_TWO: [u64; 30] = [
+/// Second bytes of the characters lowercasing changes, laid out like
+/// [`COMPOSING`].
+const CASE_MAPPED: [u64; 51] = [
     0x0000_0000_0000_0000, // 0xC2
     0x0000_0000_7f7f_ffff, // 0xC3
     0xaa55_5555_5555_5555, // 0xC4
@@ -293,11 +370,28 @@ const CASE_MAPPED_TWO: [u64; 30] = [
     0x0000_0000_0000_0000, // 0xDD
     0x0000_0000_0000_0000, // 0xDE
     0x0000_0000_0000_0000, // 0xDF
+    0x0000_0000_0000_0000, // 0xE0
+    0xff04_0000_0000_c00c, // 0xE1
+    0x000f_0000_000c_0070, // 0xE2
+    0x0000_0000_0000_0000, // 0xE3
+    0x0000_0000_0000_0000, // 0xE4
+    0x0000_0000_0000_0000, // 0xE5
+    0x0000_0000_0000_0000, // 0xE6
+    0x0000_0000_0000_0000, // 0xE7
+    0x0000_0000_0000_0000, // 0xE8
+    0x0000_0000_0000_0000, // 0xE9
+    0x0000_2000_f600_0000, // 0xEA
+    0x0000_0000_0000_0000, // 0xEB
+    0x0000_0000_0000_0000, // 0xEC
+    0x0000_0000_0000_0000, // 0xED
+    0x0000_0000_0000_0000, // 0xEE
+    0x1000_0000_0000_0000, // 0xEF
+    0x0000_0000_6043_0000, // 0xF0
+    0x0000_0000_0000_0000, // 0xF1
+    0x0000_0000_0000_0000, // 0xF2
+    0x0000_0000_0000_0000, // 0xF3
+    0x0000_0000_0000_0000, // 0xF4
 ];
-
-/// Lead bytes of the wider characters lowercasing changes, laid out like
-/// [`COMPOSING_WIDE`].
-const CASE_MAPPED_WIDE: u32 = 0x0001_8406;
 
 /// Returns NFC, borrowing an already-normalised string.
 ///
@@ -305,14 +399,87 @@ const CASE_MAPPED_WIDE: u32 = 0x0001_8406;
 /// zero) that `NFC_QC` marks `Yes` — the quick check's accepting path.
 #[must_use]
 pub fn nfc(text: &str) -> Cow<'_, str> {
-    if none_flagged(text.as_bytes(), &COMPOSING_TWO, COMPOSING_WIDE, |_| false) {
+    if none_flagged(text.as_bytes(), &COMPOSING, |_| false) || is_surely_nfc(text) {
         return Cow::Borrowed(text);
     }
-    match is_nfc_quick(text.chars()) {
-        IsNormalized::Yes => Cow::Borrowed(text),
-        IsNormalized::Maybe if is_nfc(text) => Cow::Borrowed(text),
-        IsNormalized::No | IsNormalized::Maybe => Cow::Owned(text.nfc().collect()),
+    let normalised: String = text.nfc().collect();
+    if normalised == text {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(normalised)
     }
+}
+
+/// The quick check, taken one step further where it answers `Maybe`: such a
+/// character composes with the letter before it, if with anything. The words
+/// of many Indic languages are full of them. `false` leaves the answer open.
+fn is_surely_nfc(text: &str) -> bool {
+    let last_part = |character| {
+        let mut last = character;
+        decompose_canonical(character, |part| last = part);
+        last
+    };
+    let mut letter = None;
+    let mut previous = 0;
+    for character in text.chars() {
+        let class = canonical_combining_class(character);
+        if class != 0 && class < previous {
+            return false;
+        }
+        match is_nfc_quick(std::iter::once(character)) {
+            IsNormalized::Yes => {}
+            IsNormalized::No => return false,
+            IsNormalized::Maybe => {
+                if letter.is_some_and(|letter| {
+                    compose(letter, character).is_some()
+                        || last_part(character) != character
+                        // The mark would move in front of one inside the letter.
+                        || (class != 0 && class < canonical_combining_class(last_part(letter)))
+                }) {
+                    return false;
+                }
+            }
+        }
+        if class == 0 {
+            letter = Some(character);
+        }
+        previous = class;
+    }
+    true
+}
+
+/// Whether the same word is often typed with another character here: the
+/// typographic apostrophes and hyphens, and the characters nobody sees. The
+/// plain `'` does not count: Turkish text is full of it, and asking for each
+/// such word again would take 70 % more time there.
+pub const fn varies_in_spelling(character: char) -> bool {
+    matches!(
+        character,
+        '\u{AD}'
+            | '\u{2BB}'
+            | '\u{2BC}'
+            | '\u{61C}'
+            | '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2010}'
+            | '\u{2011}'
+            | '\u{2018}'
+            | '\u{2019}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Whether the word is surely NFC and [spelled one way](varies_in_spelling) in
+/// letters of its language.
+#[inline]
+pub fn is_plain(text: &str, casing: Casing) -> bool {
+    none_flagged(text.as_bytes(), &SPECIAL, |_| false)
+        && !(matches!(casing, Casing::Persian | Casing::Romanian)
+            && text.contains(|letter| casing.own_letter(letter) != letter))
 }
 
 /// Normalises an owned string, retaining its allocation when it is already NFC.
@@ -323,23 +490,131 @@ pub fn into_nfc(value: String) -> String {
     }
 }
 
+/// Whether NFC text can compose or reorder with the NFC text before it. Its
+/// first character alone decides, and none below U+0300 can.
+pub fn joins_backwards(text: &str) -> bool {
+    text.chars().next().is_some_and(|first| {
+        first >= '\u{300}'
+            && (canonical_combining_class(first) != 0
+                || is_nfc_quick(std::iter::once(first)) != IsNormalized::Yes)
+    })
+}
+
+/// Latin letters and the Cyrillic ones that look the same.
+const LATIN: &str = "aceijopsxyhABCEHIJKMOPSTXYH";
+const CYRILLIC: &str = "асеіјорѕхуһАВСЕНІЈКМОРЅТХУҺ";
+
+/// Another spelling of an NFC word that tables may hold: without the marks NFC
+/// leaves beside a Greek, Cyrillic, Armenian or Hebrew letter (stress, titlo,
+/// cantillation), in one script where Latin and Cyrillic are mixed (`сiтуацыя`
+/// with a Latin `i`), with the one accent a Greek word has outside a sentence,
+/// with the `у` that Belarusian writes as `ў` after a vowel, and with `â` inside
+/// a word for the `î` of Romanian before 1993.
+pub fn respelled(word: &str, casing: Casing) -> Option<String> {
+    // Elsewhere such a mark makes another word: a tone in Yoruba, a vowel in Syriac.
+    let strips = word.contains(|character: char| {
+        matches!(character, '\u{370}'..='\u{5FF}' | '\u{1F00}'..='\u{1FFF}' | '\u{A640}'..='\u{A69F}')
+    });
+    let circumflex = casing == Casing::Romanian && word.contains(['Î', 'î']);
+    if !strips && !circumflex {
+        return None;
+    }
+    let beside = |character: char| strips && canonical_combining_class(character) >= 200;
+    let accent = |part: char| matches!(part, '\u{300}' | '\u{301}' | '\u{342}');
+    let (mut latin, mut cyrillic) = (0_usize, 0_usize);
+    let (mut accented, mut greek) = (false, false);
+    let mut other = circumflex || word.starts_with(['ў', 'Ў']);
+    for character in word.chars() {
+        match character {
+            'A'..='Z' | 'a'..='z' => latin = latin.saturating_add(1),
+            '\u{400}'..='\u{482}' | '\u{48A}'..='\u{52F}' => cyrillic = cyrillic.saturating_add(1),
+            '\u{370}'..='\u{3FF}' | '\u{1F00}'..='\u{1FFF}' => {
+                decompose_canonical(character, |part| {
+                    greek |= part == '\u{300}' || accented && accent(part);
+                    accented |= accent(part);
+                });
+            }
+            '\u{300}'.. => other |= beside(character),
+            _ => {}
+        }
+    }
+    let mixed = latin > 0 && cyrillic > 0;
+    if !mixed && !greek && !other {
+        return None;
+    }
+    let last = word.chars().count().saturating_sub(1);
+    let mut spelling: String = word
+        .chars()
+        .enumerate()
+        .filter(|&(_, character)| !beside(character))
+        .map(|(at, character)| match character {
+            'ў' if at == 0 => 'у',
+            'Ў' if at == 0 => 'У',
+            'î' if circumflex && (1..last).contains(&at) => 'â',
+            'Î' if circumflex && (1..last).contains(&at) => 'Â',
+            _ => character,
+        })
+        .collect();
+    if mixed {
+        let to_latin = latin > cyrillic;
+        let (from, to) = if to_latin {
+            (CYRILLIC, LATIN)
+        } else {
+            (LATIN, CYRILLIC)
+        };
+        let in_one_script = |character: char| {
+            if character.is_ascii() == to_latin {
+                return character;
+            }
+            let mut pairs = from.chars().zip(to.chars());
+            pairs
+                .find(|&(other, _)| other == character)
+                .map_or(character, |(_, same)| same)
+        };
+        spelling = spelling.chars().map(in_one_script).collect();
+    }
+    if greek {
+        accented = false;
+        spelling = spelling
+            .nfd()
+            .filter(|&part| !accent(part) || !std::mem::replace(&mut accented, true))
+            // A grave stands for an acute before another word.
+            .map(|character| match character {
+                '\u{300}' => '\u{301}',
+                _ => character,
+            })
+            .collect();
+    }
+    let spelling = into_nfc(spelling);
+    (spelling != word).then_some(spelling)
+}
+
 /// Whether lowercasing can change a string, including Unicode titlecase.
 fn has_lowercase_mapping(text: &str) -> bool {
-    if none_flagged(
-        text.as_bytes(),
-        &CASE_MAPPED_TWO,
-        CASE_MAPPED_WIDE,
-        |byte| byte.is_ascii_uppercase(),
-    ) {
+    if none_flagged(text.as_bytes(), &CASE_MAPPED, |byte| {
+        byte.is_ascii_uppercase()
+    }) {
         return false;
     }
-    // Use the same Unicode data as the mapper, which can be newer than Rust's.
-    let changes = CodePointSetData::new::<ChangesWhenLowercased>();
-    text.chars().any(|character| changes.contains(character))
+    text.chars().any(changes_when_lowercased)
+}
+
+/// Asks the mapper itself, whose Unicode data can be newer than Rust's.
+#[inline]
+pub fn changes_when_lowercased(character: char) -> bool {
+    match character {
+        '\0'..='\x7F' => character.is_ascii_uppercase(),
+        // Georgian text, which shares a row of `CASE_MAPPED` with old capitals.
+        '\u{10D0}'..='\u{10FF}' => false,
+        _ => CaseMapper::new().simple_lowercase(character) != character,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use icu_properties::CodePointSetData;
+    use icu_properties::props::ChangesWhenLowercased;
+
     use super::*;
 
     #[test]
@@ -378,6 +653,12 @@ mod tests {
             ("123", "45", "eng", false),
             ("123", "123", "eng", true),
             ("A\u{0378}", "a\u{0378}", "eng", false),
+            ("", "x", "ara", false),
+            ("كَتَبُوا!", "كَتَب", "ara", true),
+            ("għoxorَيْ", "عشر", "ara", false),
+            ("食べた", "食べる", "jpn", true),
+            ("カタカナ", "かたかな", "jpn", true),
+            ("カタカナ", "かたかな", "eng", false),
         ] {
             assert_eq!(
                 scripts_compatible(form, lemma, language),
@@ -387,42 +668,46 @@ mod tests {
         }
     }
 
-    /// Rebuilds every byte table over the whole code space from Unicode data.
+    /// Rebuilds both byte tables over the whole code space from Unicode data.
     #[test]
     fn byte_tables_match_unicode() {
-        let mut tables = [([0_u64; 30], 0_u32, false), ([0_u64; 30], 0_u32, false)];
-        let mut buffer = [0_u8; 4];
         let changes = CodePointSetData::new::<ChangesWhenLowercased>();
-        for code in 0..=0x0010_FFFF_u32 {
-            let Some(character) = char::from_u32(code) else {
-                continue;
-            };
+        let mut tables = [[0_u64; 51]; 2];
+        for character in '\0'..=char::MAX {
             let composing = unicode_normalization::char::canonical_combining_class(character) != 0
                 || !matches!(is_nfc_quick(std::iter::once(character)), IsNormalized::Yes);
-            let case_mapped = changes.contains(character);
+            let case_mapped = changes_when_lowercased(character);
+            assert_eq!(case_mapped, changes.contains(character), "{character:?}");
+            let mut buffer = [0; 4];
+            let &[lead, next, ..] = character.encode_utf8(&mut buffer).as_bytes() else {
+                // The ASCII half of the case table is `A..=Z`, spelled in the scan.
+                assert_eq!(
+                    (composing, case_mapped),
+                    (false, character.is_ascii_uppercase())
+                );
+                continue;
+            };
             for (table, flagged) in tables.iter_mut().zip([composing, case_mapped]) {
-                if !flagged {
-                    continue;
-                }
-                let encoded = character.encode_utf8(&mut buffer).as_bytes();
-                match (encoded.first(), encoded.get(1)) {
-                    (Some(&lead), _) if lead < 0x80 => table.2 = true,
-                    (Some(&lead), Some(&next)) if lead < 0xE0 => {
-                        if let Some(row) = table.0.get_mut(usize::from(lead - 0xC2)) {
-                            *row |= 1_u64 << (next & 0x3F);
-                        }
-                    }
-                    (Some(&lead), _) => table.1 |= 1_u32 << (lead - 0xE0),
-                    _ => unreachable!("every character encodes to at least one byte"),
+                if let Some(row) = table.get_mut(usize::from(lead - 0xC2)) {
+                    *row |= u64::from(flagged) << (next & 0x3F);
                 }
             }
         }
-        assert_eq!(tables[0], (COMPOSING_TWO, COMPOSING_WIDE, false));
-        // The ASCII half of the case table is `A..=Z`, spelled in the scan.
-        assert_eq!(tables[1], (CASE_MAPPED_TWO, CASE_MAPPED_WIDE, true));
-        for byte in 0..=0x7F_u8 {
-            let character = char::from(byte);
-            assert_eq!(byte.is_ascii_uppercase(), changes.contains(character));
+        assert_eq!(tables, [COMPOSING, CASE_MAPPED]);
+    }
+
+    #[test]
+    fn a_plain_character_is_nfc_and_spelled_one_way() {
+        for character in (0..=0x0010_FFFF).filter_map(char::from_u32) {
+            let text = character.to_string();
+            let varies = varies_in_spelling(character);
+            for casing in [Casing::Root, Casing::Persian, Casing::Romanian] {
+                let varies = varies || casing.own_letter(character) != character;
+                assert!(
+                    !is_plain(&text, casing) || (!varies && nfc(&text) == text),
+                    "{text}"
+                );
+            }
         }
     }
 
@@ -480,10 +765,13 @@ mod tests {
             "Ελληνικά",
             "ΟΔΟΣ",
             "ανο\u{387}",
+            "\u{387}",
             "ırmak",
             "İstanbul",
             "한국어",
             "ハンカク",
+            "Ａ",
+            "日A",
             "中文",
             "\u{1E69}",
             "s\u{323}\u{307}",
@@ -499,12 +787,66 @@ mod tests {
         }
     }
 
+    /// The answer of a rule is normalised only if its addition joins backwards.
+    #[test]
+    fn what_does_not_join_backwards_leaves_every_stem_as_it_is() {
+        for first in ('\u{80}'..'\u{20000}').map(String::from) {
+            for stem in ["e", "x\u{301}", "\u{1100}", "\u{9C7}"] {
+                let joined = format!("{stem}{first}");
+                assert!(
+                    joins_backwards(&first) || unicode_normalization::is_nfc(&joined),
+                    "{joined:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn nfc_borrows_normal_text_and_composes_equivalents() {
         assert!(matches!(nfc("café"), Cow::Borrowed(_)));
         assert!(matches!(nfc("a\u{331}"), Cow::Borrowed(_)));
         assert!(matches!(nfc("cafe\u{301}"), Cow::Owned(_)));
         assert_eq!(nfc("cafe\u{301}"), "café");
+    }
+
+    /// Two characters decide: one that composes, comes apart or is a mark, and
+    /// one that the quick check leaves open.
+    #[test]
+    fn nfc_is_exact_where_the_quick_check_is_open() {
+        let mut open = Vec::new();
+        let mut before = std::collections::BTreeSet::new();
+        // Two Hangul syllables stand for the other 11,170.
+        for character in ('\0'..='\u{AC01}').chain('\u{D7A4}'..=char::MAX) {
+            if is_nfc_quick(std::iter::once(character)) == IsNormalized::Maybe {
+                open.push(character);
+            }
+            let mut parts = Vec::new();
+            decompose_canonical(character, |part| parts.push(part));
+            if parts.len() > 1 || canonical_combining_class(character) != 0 {
+                before.insert(character);
+                before.extend(parts);
+            }
+        }
+        for first in before {
+            // A mark needs a letter to stand on.
+            let base = if canonical_combining_class(first) == 0 {
+                ""
+            } else {
+                "x"
+            };
+            for last in &open {
+                let text = format!("{base}{first}{last}");
+                let expected: String = text.nfc().collect();
+                let normalised = nfc(&text);
+                assert_eq!(normalised, expected, "{}", text.escape_unicode());
+                assert_eq!(
+                    matches!(normalised, Cow::Borrowed(_)),
+                    expected == text,
+                    "{}",
+                    text.escape_unicode()
+                );
+            }
+        }
     }
 
     #[test]
@@ -568,6 +910,56 @@ mod tests {
         assert_eq!(Casing::Turkish.lowercase("IRMAK"), "ırmak");
         assert_eq!(Casing::Turkish.title("istanbul"), "İstanbul");
         assert_eq!(Casing::Turkish.uppercase("izmir"), "İZMİR");
+    }
+
+    /// The shortcuts of `lowercase` and `title` against the general mapper, for
+    /// every letter that changes, in all surroundings that can matter.
+    #[test]
+    fn case_mapping_letter_by_letter_is_the_same() {
+        let mapper = CaseMapper::new();
+        for letter in '\0'..=char::MAX {
+            if mapper.simple_lowercase(letter) == letter
+                && mapper.simple_titlecase(letter) == letter
+            {
+                continue;
+            }
+            for (before, after) in [
+                ("", ""),
+                ("", "jk"),
+                ("", "σς"),
+                ("", "ßǅ"),
+                ("", "\u{301}"),
+                ("", "\u{307}"),
+                ("é", "É"),
+                ("Σ", "Σ"),
+            ] {
+                let text = nfc(&format!("{before}{letter}{after}")).into_owned();
+                for casing in [
+                    Casing::Root,
+                    Casing::Turkish,
+                    Casing::Azerbaijani,
+                    Casing::Lithuanian,
+                    Casing::Greek,
+                    Casing::Armenian,
+                    Casing::Dutch,
+                ] {
+                    assert_eq!(
+                        casing.lowercase(&text),
+                        nfc(&mapper.lowercase_to_string(&text, &casing.language())),
+                        "{casing:?} {text:?}"
+                    );
+                    assert_eq!(
+                        casing.title(&text),
+                        nfc(&mapper.titlecase_segment_with_only_case_data_to_string(
+                            &text,
+                            &casing.language(),
+                            TitlecaseOptions::default(),
+                        )),
+                        "{casing:?} {text:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

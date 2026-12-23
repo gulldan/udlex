@@ -38,31 +38,44 @@ is the accuracy of returning every token unchanged.
 | 2-fold | {twofold} | {twofold_macro} | {twofold_copy} |
 | — | {unscored} | — | — |
 
-- **test**: the official test split. The dictionary learned from train; dev
-  chose its options and then joined the final refit.
-- **test†** ({no_dev} languages): as *test*, but the treebank has no dev split,
-  so the options were chosen on a stand-in carved from the training split (see
-  [Data use](../dictionaries/README.md#data-use)).
-- **2-fold**: the treebank has no training split. It is cut into two halves (by
-  document where the treebank marks documents, otherwise by sentence, so halves
-  may share a document) and each half is scored by a build that learned from the
-  other. The shipped package learned from the whole treebank. These treebanks
-  are small, often a few hundred sentences, so the estimate is noisy.
-- **—**: no gold lemmas. The package holds dictionary entries only; its accuracy
-  is unmeasured.
+- **test**: the official test split, without sentences that occur in an earlier
+  split or twice. The dictionary learned from train; dev chose its options and
+  then joined the final refit.
+- **test†** ({no_dev} languages): as *test*, but the treebank has no dev sentence
+  that is new to training. With at least 2,000 training tokens the options were
+  chosen on a stand-in carved from the training split; below that the defaults
+  stayed (see [Data use](../dictionaries/README.md#data-use)).
+- **2-fold**: the treebank has no training split, or no test sentence that is new
+  to training. It is cut into two halves (by document where the treebank marks
+  documents, otherwise by sentence, so halves may share a document) and each
+  half is scored by a build that learned from the other. The shipped package
+  learned from the whole treebank. Most of these treebanks are small, often a few
+  hundred sentences, so the estimate is noisy. Equal *Accuracy* and *Copy* mostly
+  mean that a half was too small to learn from; the package may know more.
+{copies}- **—**: no gold lemmas. The package is built from dictionaries alone; its
+  accuracy is unmeasured.
 
-For languages without an official dev split (test† and 2-fold), the dev
-stand-in was introduced after the first test evaluation, so their scores are
-partly exploratory.
+*Wheel* is the size of the download. A large dictionary takes two to four times as
+much on disk, and opening it reads all of it.
+
+The dev stand-in of test† and 2-fold languages was introduced after the first test
+evaluation, so their scores are partly exploratory.
 
 Packages ending in `-nc` are for non-commercial use only; see
 [DICTIONARY_LICENSES.md](../DICTIONARY_LICENSES.md). The build report, with the
 dictionary order chosen on dev and the gate statistics, is
-[`dictionaries/catalog/EVALUATION.md`](../dictionaries/catalog/EVALUATION.md).
+[`dictionaries/catalog/EVALUATION.md`](../dictionaries/catalog/EVALUATION.md);
+there `New` is this release, and the column headed by a version number is the
+build it was compared with.
 
 | Code | Language | Package | License | Scored on | Accuracy, % | Copy, % \
-| Gold tokens | Treebank |
-| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |
+| Gold tokens | Treebank | Wheel, MB |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- | ---: |
+"""
+
+COPIES = """\
+- **2-fold‡** ({n} languages): as *2-fold*, but the shipped package returns
+  every token unchanged, so its own accuracy is the *Copy* column.
 """
 
 LICENSES_PAGE = """\
@@ -156,9 +169,8 @@ def mean(values: list[float]) -> str:
 
 
 def has_dev(entry: dict) -> bool:
-    """Whether the anchor treebank ships an official dev split."""
-    files = (entry["corpus"] or {}).get("files", [])
-    return any("-ud-dev." in item["name"] for item in files)
+    """Whether official dev sentences were left to choose the options on."""
+    return bool(entry["corpus"]["splits"]["dev"].get("tokens"))
 
 
 def scored_on(entry: dict) -> str:
@@ -174,9 +186,11 @@ def languages_page(catalog: list[dict], evaluation: dict) -> str:
     accuracy: dict[str, list[float]] = {"official": [], "twofold": []}
     copying: dict[str, list[float]] = {"official": [], "twofold": []}
     rows = []
+    marks: Counter[str] = Counter()
     for entry in sorted(catalog, key=lambda item: item["iso639_3"]):
         score = scores.get(entry["iso639_3"])
         cells = ["—", "—", "—"]
+        mark = scored_on(entry)
         if score is not None:
             total = score["tokens"]
             accuracy[score["mode"]].append(100 * score["new"] / total)
@@ -186,12 +200,17 @@ def languages_page(catalog: list[dict], evaluation: dict) -> str:
                 percent(score["copy"], total),
                 f"{total:,}",
             ]
+            # The builds of the two halves can keep tables that the package lost.
+            identity = entry["build"]["variant"] == "identity"
+            if identity and score["new"] != score["copy"]:
+                mark += "‡"
+        marks[mark] += 1
         treebank = (entry["corpus"] or {}).get("treebank", "—")
         rows.append(
             f"| {entry['iso639_3']} | {entry['language']} | "
-            f"`{entry['distribution']}` | {entry['license']} | {scored_on(entry)} | "
+            f"`{entry['distribution']}` | {entry['license']} | {mark} | "
             + " | ".join(cells)
-            + f" | {treebank} |"
+            + f" | {treebank} | {entry['wheel']['size'] / 1e6:.2f} |"
         )
     # The page must agree with the evaluation receipt it is rendered from.
     for mode, key in (("official", "official"), ("twofold", "two-fold")):
@@ -208,8 +227,9 @@ def languages_page(catalog: list[dict], evaluation: dict) -> str:
         twofold=len(accuracy["twofold"]),
         twofold_macro=mean(accuracy["twofold"]),
         twofold_copy=mean(copying["twofold"]),
+        copies=COPIES.format(n=marks["2-fold‡"]) if marks["2-fold‡"] else "",
         unscored=len(catalog) - len(scores),
-        no_dev=sum(scored_on(entry) == "test†" for entry in catalog),
+        no_dev=marks["test†"],
     )
     return intro + "\n".join(rows) + "\n"
 

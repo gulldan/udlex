@@ -20,9 +20,14 @@
 //! blob: [flen u16][llen u16][form][lemma] per occupied slot, in slot order
 //! ```
 
+use std::io::Read;
 use std::ops::Range;
 
 use super::Bytes;
+use crate::secure_fs::pass;
+
+#[cfg(kani)]
+mod proofs;
 
 /// Keys up to this many bytes walk the double array; longer ones are hashed.
 pub const SPLIT_BYTES: usize = 8;
@@ -42,7 +47,8 @@ const fn fold(a: u64, b: u64) -> u64 {
     (product as u64) ^ ((product >> 64) as u64)
 }
 
-/// One folded multiply per eight bytes; part of the on-disk format.
+/// One folded multiply per eight bytes of a long key; part of the on-disk
+/// format.
 #[expect(clippy::inline_always, reason = "part of the inlined hybrid read")]
 #[inline(always)]
 fn key_hash(key: &[u8], seed: u64) -> u64 {
@@ -52,33 +58,24 @@ fn key_hash(key: &[u8], seed: u64) -> u64 {
         h = fold(h ^ u64::from_le_bytes(*chunk), K2);
     }
     if !rest.is_empty() {
-        h = fold(h ^ tail_word(rest), K1);
+        h = fold(h ^ tail_word(key), K1);
     }
     h
 }
 
-/// The last 1–7 key bytes as a zero-padded little-endian word, read with
-/// overlapping loads: a variable-length copy compiles to a `memcpy` call.
+/// The 1–7 bytes past the last whole word of a long key as a zero-padded
+/// little-endian word: its last eight bytes, shifted, so that no branch depends
+/// on how many they are.
 #[expect(clippy::inline_always, reason = "part of the inlined hybrid read")]
 #[inline(always)]
 #[allow(
     clippy::arithmetic_side_effects,
-    clippy::cast_possible_truncation,
-    reason = "the tail is shorter than eight bytes, so every shift stays below 64"
+    reason = "the tail is not empty, so the shift stays below 64"
 )]
-fn tail_word(rest: &[u8]) -> u64 {
-    let n = rest.len() as u32;
-    if let (Some(lo), Some(hi)) = (rest.first_chunk::<4>(), rest.last_chunk::<4>()) {
-        // Overlapping bytes are equal in both reads, so OR keeps them intact.
-        return u64::from(u32::from_le_bytes(*lo))
-            | (u64::from(u32::from_le_bytes(*hi)) << (8 * (n - 4)));
-    }
-    match (rest.first(), rest.get(rest.len() / 2), rest.last()) {
-        (Some(&a), Some(&b), Some(&c)) => {
-            u64::from(a) | (u64::from(b) << (8 * (n / 2))) | (u64::from(c) << (8 * (n - 1)))
-        }
-        _ => 0,
-    }
+fn tail_word(key: &[u8]) -> u64 {
+    key.last_chunk::<8>().map_or(0, |last| {
+        u64::from_le_bytes(*last) >> (8 * (8 - key.len() % 8))
+    })
 }
 
 /// Maps a hash onto `0..n` without a division: the top 64 bits of `h × n`
@@ -94,18 +91,22 @@ const fn slot_of(h: u64, pilot: u16, n_slots: usize) -> usize {
     reduce(fold(h ^ (pilot as u64 + 1).wrapping_mul(K2), K1), n_slots)
 }
 
-/// Equality of two same-length keys without a `memcmp` call.
+/// Equality of two same-length long keys without a `memcmp` call. The last
+/// eight bytes overlap the word before them: a loop over the tail would end
+/// after an unpredictable number of bytes.
 #[expect(clippy::inline_always, reason = "part of the inlined hybrid read")]
 #[inline(always)]
 fn same(a: &[u8], b: &[u8]) -> bool {
-    let (ca, ra) = a.as_chunks::<8>();
-    let (cb, rb) = b.as_chunks::<8>();
-    for (x, y) in ca.iter().zip(cb) {
-        if u64::from_le_bytes(*x) != u64::from_le_bytes(*y) {
+    let word = |bytes: &[u8; 8]| u64::from_le_bytes(*bytes);
+    for (x, y) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+        if word(x) != word(y) {
             return false;
         }
     }
-    ra.iter().zip(rb).all(|(x, y)| x == y)
+    match (a.last_chunk(), b.last_chunk()) {
+        (Some(x), Some(y)) => word(x) == word(y),
+        _ => a == b,
+    }
 }
 
 const fn aligned(at: usize) -> usize {
@@ -193,9 +194,44 @@ fn parse_layout(data: &[u8]) -> Result<Layout, String> {
     })
 }
 
-/// Checks every entry once: ascending offsets, lengths that add up, keys on
-/// the long side only, text on both sides. Returns the occupied slot count.
-fn validate_entries(data: &[u8], layout: &Layout) -> Result<usize, String> {
+/// Slots whose entries are read together and share one UTF-8 pass: checking
+/// each short text on its own was half of opening a lexicon.
+const GROUP_SLOTS: usize = 4096;
+
+/// Whether a run of entries is all text. `std` reads one character at a time
+/// outside ASCII; here the three bytes before a byte settle whether it is
+/// misplaced, so the loop compiles to vector code. A run opens with an entry
+/// head, so one that does not open with ASCII is left to the entries.
+#[expect(
+    clippy::needless_bitwise_bool,
+    reason = "a branch per byte would undo the vector code"
+)]
+fn is_text(run: &[u8]) -> bool {
+    let misplaced = run.windows(4).fold(false, |misplaced, window| {
+        let &[a, b, c, byte] = window else {
+            return true;
+        };
+        let continues = (a >= 0xF0) | (b >= 0xE0) | (c >= 0xC0);
+        misplaced
+            | (continues != (byte & 0xC0 == 0x80))
+            | (byte & 0xFE == 0xC0)
+            | (byte >= 0xF5)
+            | ((c == 0xE0) & (byte < 0xA0))
+            | ((c == 0xED) & (byte >= 0xA0))
+            | ((c == 0xF0) & (byte < 0x90))
+            | ((c == 0xF4) & (byte >= 0x90))
+    });
+    let cut = matches!(
+        run,
+        [.., 0xC0..=0xFF] | [.., 0xE0..=0xFF, _] | [.., 0xF0..=0xFF, _, _]
+    );
+    !misplaced && !cut && run.iter().take(3).all(u8::is_ascii)
+}
+
+/// Checks every entry of `blob` once: ascending offsets, lengths that add up,
+/// keys on the long side only, text on both sides. Returns the occupied slot
+/// count.
+fn validate_entries(data: &[u8], layout: &Layout, blob: &mut dyn Read) -> Result<usize, String> {
     let words = layout.n_slots.checked_add(1).ok_or("overflow")?;
     let offsets_end = layout
         .offsets_at
@@ -206,29 +242,56 @@ fn validate_entries(data: &[u8], layout: &Layout) -> Result<usize, String> {
         .ok_or("offsets")?
         .as_chunks::<4>()
         .0;
-    let blob = data.get(layout.blob.clone()).ok_or("blob")?;
-    if offsets.first().map(|word| u32::from_le_bytes(*word)) != Some(0)
-        || offsets
-            .last()
-            .and_then(|word| usize::try_from(u32::from_le_bytes(*word)).ok())
-            != Some(blob.len())
-    {
+    let blob_len = layout.blob.len();
+    if offset(offsets.first())? != 0 || offset(offsets.last())? != blob_len {
         return Err("offsets must open at zero and close the blob".to_owned());
     }
     let mut occupied = 0_usize;
+    let mut entries = Vec::new();
+    for first in (0..layout.n_slots).step_by(GROUP_SLOTS) {
+        let last = first.saturating_add(GROUP_SLOTS).min(layout.n_slots);
+        let group = offsets.get(first..=last).ok_or("offsets")?;
+        let (start, end) = (offset(group.first())?, offset(group.last())?);
+        if end < start || end > blob_len {
+            return Err("offsets are not ascending".to_owned());
+        }
+        entries.resize(end.saturating_sub(start), 0);
+        blob.read_exact(&mut entries)
+            .map_err(|error| error.to_string())?;
+        occupied = occupied.saturating_add(validate_group(group, &entries, first)?);
+    }
+    Ok(occupied)
+}
+
+fn offset(word: Option<&[u8; 4]>) -> Result<usize, String> {
+    word.and_then(|word| usize::try_from(u32::from_le_bytes(*word)).ok())
+        .ok_or_else(|| "offset".to_owned())
+}
+
+/// `str::is_char_boundary` for text that was checked as bytes.
+fn is_boundary(text: &[u8], at: usize) -> bool {
+    text.get(at)
+        .map_or(at == text.len(), |byte| byte & 0xC0 != 0x80)
+}
+
+/// Checks the entries that the offsets of one group delimit.
+fn validate_group(offsets: &[[u8; 4]], entries: &[u8], first: usize) -> Result<usize, String> {
+    // An entry head with a length above 127 is not text; its group is checked
+    // entry by entry.
+    let text = is_text(entries).then_some(entries);
+    let base = offset(offsets.first())?;
+    let mut occupied = 0_usize;
     for (slot, pair) in offsets.windows(2).enumerate() {
-        let (Some(start), Some(end)) = (pair.first(), pair.get(1)) else {
-            break;
-        };
-        let start = usize::try_from(u32::from_le_bytes(*start)).map_err(|_| "offset")?;
-        let end = usize::try_from(u32::from_le_bytes(*end)).map_err(|_| "offset")?;
+        let slot = first.saturating_add(slot);
+        let (start, end) = (offset(pair.first())?, offset(pair.get(1))?);
         if end < start {
             return Err("offsets are not ascending".to_owned());
         }
         if end == start {
             continue;
         }
-        let entry = blob.get(start..end).ok_or("entry outside the blob")?;
+        let (start, end) = (start.saturating_sub(base), end.saturating_sub(base));
+        let entry = entries.get(start..end).ok_or("entry outside the blob")?;
         let (head, body) = entry.split_at_checked(ENTRY_HEAD).ok_or("entry")?;
         let flen = usize::from(u16::from_le_bytes([
             *head.first().ok_or("entry")?,
@@ -242,7 +305,19 @@ fn validate_entries(data: &[u8], layout: &Layout) -> Result<usize, String> {
         if lemma.len() != llen || flen <= SPLIT_BYTES {
             return Err(format!("slot {slot} entry is malformed"));
         }
-        if std::str::from_utf8(form).is_err() || std::str::from_utf8(lemma).is_err() {
+        let is_text = text.map_or_else(
+            || std::str::from_utf8(form).is_ok() && std::str::from_utf8(lemma).is_ok(),
+            |text| {
+                // A part of valid text is valid exactly when it is cut at
+                // character boundaries.
+                let form_at = start.saturating_add(ENTRY_HEAD);
+                let lemma_at = form_at.saturating_add(flen);
+                [form_at, lemma_at, lemma_at.saturating_add(llen)]
+                    .iter()
+                    .all(|&at| is_boundary(text, at))
+            },
+        );
+        if !is_text {
             return Err(format!("slot {slot} entry is not UTF-8"));
         }
         occupied = occupied.saturating_add(1);
@@ -276,9 +351,38 @@ impl std::fmt::Debug for HybridTable {
 }
 
 impl HybridTable {
-    /// Parses and validates the whole file; every later read is unchecked.
+    /// Parses and validates the whole table; every later read is unchecked.
     pub(in crate::lexicon) fn open(bytes: Bytes) -> Result<Self, String> {
-        let layout = parse_layout(&bytes)?;
+        let (layout, short_entries) = Self::validate(&bytes, &mut &*bytes)?;
+        Ok(Self {
+            bytes,
+            layout,
+            short_entries,
+        })
+    }
+
+    /// [`HybridTable::open`] for a mapped file whose `content` is being read:
+    /// the entries, most of the file, are checked there and never paged in.
+    pub(in crate::lexicon) fn open_read(
+        bytes: Bytes,
+        content: &mut dyn Read,
+    ) -> Result<Self, String> {
+        let (layout, short_entries) = Self::validate(&bytes, content)?;
+        Ok(Self {
+            bytes,
+            layout,
+            short_entries,
+        })
+    }
+
+    /// Checks `bytes`, their entries as `content` brings them.
+    fn validate(bytes: &[u8], content: &mut dyn Read) -> Result<(Layout, usize), String> {
+        // Reading goes first: a failing disk is an error there and a signal
+        // in a mapping.
+        let mut read = |length| pass(content, length).map_err(|error| error.to_string());
+        read(HEADER)?;
+        let layout = parse_layout(bytes)?;
+        read(layout.blob.start.saturating_sub(HEADER))?;
         let short_entries = if layout.da.is_empty() {
             0
         } else {
@@ -292,18 +396,14 @@ impl HybridTable {
                 layout.n_short
             ));
         }
-        let occupied = validate_entries(&bytes, &layout)?;
+        let occupied = validate_entries(bytes, &layout, content)?;
         if occupied != layout.n_long {
             return Err(format!(
                 "{occupied} occupied slots, header declares {}",
                 layout.n_long
             ));
         }
-        Ok(Self {
-            bytes,
-            layout,
-            short_entries,
-        })
+        Ok((layout, short_entries))
     }
 
     /// The double-array units, empty when no key was short.
@@ -474,30 +574,28 @@ fn place(long: &[&(String, u64)]) -> Result<Placement, String> {
     let n = long.len();
     let n_slots = n.saturating_mul(10).div_ceil(9);
     let n_buckets = n.div_ceil(3).max(1);
+    let bucket_of = |&(h, _): &(u64, usize)| reduce(h, n_buckets);
     'seeds: for seed in 0..SEED_ATTEMPTS {
-        let hashes: Vec<u64> = long
+        let mut keys: Vec<_> = long
             .iter()
-            .map(|(form, _)| key_hash(form.as_bytes(), seed))
+            .enumerate()
+            .map(|(index, (form, _))| (key_hash(form.as_bytes(), seed), index))
             .collect();
-        let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); n_buckets];
-        for (index, &h) in hashes.iter().enumerate() {
-            buckets[reduce(h, n_buckets)].push(index);
-        }
-        let mut order: Vec<usize> = (0..n_buckets).collect();
-        order.sort_by_key(|&b| std::cmp::Reverse(buckets[b].len()));
-        let mut taken: Vec<Option<usize>> = vec![None; n_slots];
+        // `reduce` keeps the order of the hashes, so each bucket is one run.
+        keys.sort_unstable();
+        let mut buckets: Vec<_> = keys.chunk_by(|a, b| bucket_of(a) == bucket_of(b)).collect();
+        buckets.sort_by_key(|bucket| std::cmp::Reverse(bucket.len()));
+        // The search asks for random slots all the time; one bit each fits the cache.
+        let mut taken = vec![0_u64; n_slots.div_ceil(64)];
+        let mut slots = vec![None; n_slots];
         let mut pilots = vec![0_u16; n_buckets];
         let mut scratch = Vec::new();
-        for &b in &order {
-            let keys = &buckets[b];
-            if keys.is_empty() {
-                continue;
-            }
+        for bucket in buckets {
             let fitting = (0..=u16::MAX).find(|&pilot| {
                 scratch.clear();
-                keys.iter().all(|&key| {
-                    let slot = slot_of(hashes[key], pilot, n_slots);
-                    let free = taken[slot].is_none() && !scratch.contains(&slot);
+                bucket.iter().all(|&(h, _)| {
+                    let slot = slot_of(h, pilot, n_slots);
+                    let free = taken[slot / 64] >> (slot % 64) & 1 == 0 && !scratch.contains(&slot);
                     scratch.push(slot);
                     free
                 })
@@ -505,12 +603,13 @@ fn place(long: &[&(String, u64)]) -> Result<Placement, String> {
             let Some(pilot) = fitting else {
                 continue 'seeds;
             };
-            for (&key, &slot) in keys.iter().zip(&scratch) {
-                taken[slot] = Some(key);
+            for (&(_, key), &slot) in bucket.iter().zip(&scratch) {
+                taken[slot / 64] |= 1 << (slot % 64);
+                slots[slot] = Some(key);
             }
-            pilots[b] = pilot;
+            pilots[bucket_of(&bucket[0])] = pilot;
         }
-        return Ok((seed, pilots, n_slots, taken));
+        return Ok((seed, pilots, n_slots, slots));
     }
     Err(format!(
         "no pilot placement for {n} keys in {SEED_ATTEMPTS} seeds"
@@ -581,6 +680,58 @@ mod tests {
         assert_eq!(empty.len(), 0);
     }
 
+    /// A key length above 127 makes an entry head that is not text, so its
+    /// group is checked entry by entry; a torn character is refused either way.
+    #[test]
+    fn text_is_checked_with_and_without_long_entries() {
+        let long = "k".repeat(200);
+        for keys in [&["ordinary-key"][..], &["ordinary-key", &long]] {
+            let bytes = build_hybrid(&rows(keys), |_| Some("л".to_owned())).unwrap();
+            let table = HybridTable::open(Bytes::Owned(bytes.clone())).unwrap();
+            for key in keys {
+                assert!(matches!(table.get(key.as_bytes()), Some(Hit::Text("л"))));
+            }
+            let at = bytes
+                .windows(2)
+                .position(|pair| pair == "л".as_bytes())
+                .unwrap();
+            for torn_at in [at, at + 1] {
+                let mut torn = bytes.clone();
+                torn[torn_at] = b'x';
+                let error = HybridTable::open(Bytes::Owned(torn)).unwrap_err();
+                assert!(error.contains("not UTF-8"), "{error}");
+            }
+        }
+    }
+
+    /// Each part is text only if no character straddles the border between them.
+    #[test]
+    fn an_entry_that_splits_a_character_is_refused() {
+        let mut bytes = build_hybrid(&rows(&["ordinary-key"]), |_| Some("л".to_owned())).unwrap();
+        let head = bytes.len() - "ordinary-keyл".len() - ENTRY_HEAD;
+        bytes[head] += 1;
+        bytes[head + 2] -= 1;
+        let error = HybridTable::open(Bytes::Owned(bytes)).unwrap_err();
+        assert!(error.contains("not UTF-8"), "{error}");
+    }
+
+    /// Every four bytes drawn from both sides of each limit in the rules.
+    #[test]
+    fn a_run_is_text_when_std_says_so() {
+        let limits = [
+            0x00, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xE1,
+            0xEC, 0xED, 0xEE, 0xEF, 0xF0, 0xF1, 0xF3, 0xF4, 0xF5, 0xFF,
+        ];
+        for index in 0..limits.len().pow(4) {
+            let byte = |place: u32| limits[index / limits.len().pow(place) % limits.len()];
+            let run = [b'k', 0, b'v', byte(3), byte(2), byte(1), byte(0)];
+            for run in [&run[..], &run[..6], &run[..5], &run[..4]] {
+                assert_eq!(is_text(run), std::str::from_utf8(run).is_ok(), "{run:x?}");
+            }
+        }
+        assert!(is_text(b"") && !is_text("ключ".as_bytes()));
+    }
+
     #[test]
     fn placement_is_deterministic_and_scales() {
         let keys: Vec<String> = (0..50_000).map(|i| format!("ключ-{i}-слово")).collect();
@@ -589,6 +740,11 @@ mod tests {
         let first = build_hybrid(&rows, |id| Some(id.to_string())).unwrap();
         let second = build_hybrid(&rows, |id| Some(id.to_string())).unwrap();
         assert_eq!(first, second);
+        // The file of the released builders: the same rows must keep giving it.
+        assert_eq!(
+            crate::secure_fs::hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(&first)),
+            "224bac74c7e7752b066bcac4de39552e33c30f875e30bb7aeeb5a8d75b202016"
+        );
         let table = HybridTable::open(Bytes::Owned(first)).unwrap();
         for (form, id) in rows.iter().step_by(997) {
             let Some(Hit::Text(text)) = table.get(form.as_bytes()) else {
@@ -603,10 +759,11 @@ mod tests {
     fn tail_word_equals_the_zero_padded_copy() {
         // The hash is part of the on-disk format: the new read must give the old value.
         let bytes: Vec<u8> = (0..=255_u8).rev().chain(0..=255).collect();
-        for len in 1..8 {
+        for len in (9..24).filter(|len| len % 8 != 0) {
             for window in bytes.windows(len) {
+                let tail = &window[len / 8 * 8..];
                 let mut padded = [0_u8; 8];
-                padded[..len].copy_from_slice(window);
+                padded[..tail.len()].copy_from_slice(tail);
                 assert_eq!(tail_word(window), u64::from_le_bytes(padded), "{window:?}");
             }
         }
@@ -627,5 +784,19 @@ mod tests {
         bad_utf8[last] = 0xFF;
         assert!(HybridTable::open(Bytes::Owned(bad_utf8)).is_err());
         assert!(HybridTable::open(Bytes::Owned(b"nothing".to_vec())).is_err());
+    }
+
+    /// Opening checks the entries in the order of the file and a lookup finds
+    /// them by offset: the same bytes only while the first offset is zero.
+    #[test]
+    fn offsets_that_skip_bytes_are_refused() {
+        let good = build_hybrid(&rows(&["ordinary-key"]), |_| Some("lemma".to_owned())).unwrap();
+        let layout = parse_layout(&good).unwrap();
+        for word in [0, layout.n_slots] {
+            let mut moved = good.clone();
+            moved[layout.offsets_at + word * 4] ^= 1;
+            let error = HybridTable::open(Bytes::Owned(moved)).unwrap_err();
+            assert!(error.contains("open at zero"), "{error}");
+        }
     }
 }

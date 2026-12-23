@@ -1,11 +1,12 @@
 //! Serialized construction and atomic publication of immutable generations.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::super::{CURRENT, Error, GENERATIONS, Lexicon, Result, read_metadata};
+use super::super::{CURRENT, Error, GENERATIONS, Result, file_integrity};
 use super::identity::new_generation_id;
+use crate::secure_fs::{WriterLock, rename_over};
 
 /// Deletes a file that must not survive this build, if it is there.
 pub(super) fn remove(path: &Path) -> Result<()> {
@@ -27,30 +28,35 @@ pub(in crate::lexicon) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
+/// Locked by the one live writer of a lexicon.
+const LOCK_FILE: &str = ".write.lock";
+
 /// One serialized writer constructing an immutable generation.
 pub struct GenerationWriter {
     root: PathBuf,
+    /// Whether this writer made `root` and takes it away again if it fails.
+    created_root: bool,
     generation: String,
     staging: PathBuf,
     final_path: PathBuf,
     /// Held for this writer's lifetime; the OS releases it after a crash.
-    _lock: File,
+    lock: Option<WriterLock>,
     sealed: bool,
 }
 
 impl GenerationWriter {
     /// Acquires the root writer lock and creates a private staging directory.
     pub(crate) fn begin(root: &Path) -> Result<Self> {
-        match std::fs::create_dir(root) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        let created_root = match std::fs::create_dir(root) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(source) => {
                 return Err(Error::Io {
                     path: root.to_owned(),
                     source,
                 });
             }
-        }
+        };
         let root_meta = std::fs::symlink_metadata(root).map_err(|source| Error::Io {
             path: root.to_owned(),
             source,
@@ -61,10 +67,45 @@ impl GenerationWriter {
                 message: "generation root must be a real directory".to_owned(),
             });
         }
-        let lock_path = root.join(".write.lock");
-        let lock = open_writer_lock(&lock_path)?;
+        let lock_path = root.join(LOCK_FILE);
+        let mut free = false;
+        let lock = WriterLock::open(&lock_path, |file| match file.try_lock() {
+            Err(TryLockError::WouldBlock) => Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "another process is building or compiling this dictionary",
+            )),
+            taken => {
+                free = true;
+                Ok(taken?)
+            }
+        })
+        .map_err(|source| {
+            // Stays when another writer has put its lock there.
+            if created_root {
+                if free {
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+                let _ = std::fs::remove_dir(root);
+            }
+            Error::Io {
+                path: lock_path.clone(),
+                source,
+            }
+        })?;
 
         let generations = root.join(GENERATIONS);
+        let generation = new_generation_id();
+        // From here on a failure drops the writer, which cleans up.
+        let writer = Self {
+            root: root.to_owned(),
+            created_root,
+            staging: generations.join(format!(".building-{generation}")),
+            final_path: generations.join(&generation),
+            generation,
+            lock: Some(lock),
+            sealed: false,
+        };
+
         if let Err(source) = std::fs::create_dir(&generations)
             && source.kind() != std::io::ErrorKind::AlreadyExists
         {
@@ -84,21 +125,12 @@ impl GenerationWriter {
                 message: "generations path must be a real directory".to_owned(),
             });
         }
-        let generation = new_generation_id();
-        let staging = generations.join(format!(".building-{generation}"));
-        let final_path = generations.join(&generation);
-        std::fs::create_dir(&staging).map_err(|source| Error::Io {
-            path: staging.clone(),
+        crate::secure_fs::remove_abandoned_staging(&generations);
+        std::fs::create_dir(&writer.staging).map_err(|source| Error::Io {
+            path: writer.staging.clone(),
             source,
         })?;
-        Ok(Self {
-            root: root.to_owned(),
-            generation,
-            staging,
-            final_path,
-            _lock: lock,
-            sealed: false,
-        })
+        Ok(writer)
     }
 
     /// Identifier to record in the generation metadata.
@@ -118,49 +150,37 @@ impl GenerationWriter {
     }
 
     /// Makes the completed directory immutable by name but does not publish it.
-    pub(crate) fn seal(&mut self) -> Result<&Path> {
-        if !self.sealed {
-            sync_directory(&self.staging)?;
-            if let Ok(existing) = std::fs::symlink_metadata(&self.final_path) {
-                if existing.file_type().is_symlink() || !existing.is_dir() {
-                    return Err(Error::Invalid {
-                        path: self.final_path.clone(),
-                        message: "content-addressed generation is not a real directory".to_owned(),
-                    });
-                }
-                let staged_meta = read_metadata(&self.staging.join("meta.json"))?;
-                let existing_meta = read_metadata(&self.final_path.join("meta.json"))?;
-                if staged_meta != existing_meta {
-                    return Err(Error::Invalid {
-                        path: self.final_path.clone(),
-                        message: "content-address collision or inconsistent existing generation"
-                            .to_owned(),
-                    });
-                }
-                Lexicon::open(&self.final_path)?;
-                std::fs::remove_dir_all(&self.staging).map_err(|source| Error::Io {
-                    path: self.staging.clone(),
-                    source,
-                })?;
-                self.sealed = true;
-                return Ok(&self.final_path);
+    pub(crate) fn seal(&mut self) -> Result<()> {
+        sync_directory(&self.staging)?;
+        self.install()
+    }
+
+    /// Gives the flushed staging directory its final name.
+    fn install(&mut self) -> Result<()> {
+        if let Ok(existing) = std::fs::symlink_metadata(&self.final_path) {
+            if existing.file_type().is_symlink() || !existing.is_dir() {
+                return Err(Error::Invalid {
+                    path: self.final_path.clone(),
+                    message: "content-addressed generation is not a real directory".to_owned(),
+                });
             }
+            repair(&self.staging, &self.final_path)?;
+        } else {
             std::fs::rename(&self.staging, &self.final_path).map_err(|source| Error::Io {
                 path: self.final_path.clone(),
                 source,
             })?;
-            sync_directory(self.final_path.parent().ok_or_else(|| Error::Invalid {
-                path: self.final_path.clone(),
-                message: "generation has no parent".to_owned(),
-            })?)?;
-            self.sealed = true;
+            // Until it is on disk, a failure takes it away under its new name.
+            self.staging.clone_from(&self.final_path);
         }
-        Ok(&self.final_path)
+        sync_directory_entry(&self.root.join(GENERATIONS))?;
+        self.sealed = true;
+        Ok(())
     }
 
-    /// Atomically points new readers at this complete generation.
-    pub(crate) fn publish(mut self) -> Result<PathBuf> {
-        self.seal()?;
+    /// Atomically points new readers at this complete generation. The writer it
+    /// returns still holds the lock.
+    pub(crate) fn publish(mut self) -> Result<Self> {
         let current = self.root.join(CURRENT);
         if std::fs::symlink_metadata(&current).is_ok_and(|meta| meta.file_type().is_symlink()) {
             return Err(Error::Invalid {
@@ -168,8 +188,22 @@ impl GenerationWriter {
                 message: "refusing to replace a symlinked current pointer".to_owned(),
             });
         }
+        sync_directory(&self.staging)?;
+        if !current.exists() {
+            // The first pointer must not reach the disk before the names of
+            // `.generations` and of the lexicon itself.
+            sync_directory_entry(&self.root)?;
+            match sync_directory_entry(&self.root.join("..")) {
+                // Who may not list a directory cannot flush it either.
+                Err(Error::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::PermissionDenied => {}
+                synced => synced?,
+            }
+        }
+        // Written before the generation gets its name: when this fails, a first
+        // build must not leave a lexicon without a pointer.
         let mut temporary =
-            tempfile::NamedTempFile::new_in(&self.root).map_err(|source| Error::Io {
+            crate::secure_fs::temporary_in(&self.root).map_err(|source| Error::Io {
                 path: self.root.clone(),
                 source,
             })?;
@@ -177,81 +211,74 @@ impl GenerationWriter {
             path: current.clone(),
             source,
         })?;
-        temporary
-            .as_file_mut()
-            .sync_all()
+        crate::secure_fs::sync(temporary.as_file()).map_err(|source| Error::Io {
+            path: current.clone(),
+            source,
+        })?;
+        self.install()?;
+        let switched = rename_over(temporary, &current)
             .map_err(|source| Error::Io {
                 path: current.clone(),
                 source,
-            })?;
-        temporary.persist(&current).map_err(|error| Error::Io {
-            path: current,
-            source: error.error,
-        })?;
-        sync_directory(&self.root)?;
-        Ok(self.final_path.clone())
+            })
+            .and_then(|()| sync_directory_entry(&self.root));
+        if switched.is_err() {
+            // `current` tells what is live, not the error: the last flush can fail,
+            // and over NFS a rename can take effect and still report a failure.
+            match std::fs::read_to_string(&current) {
+                Ok(live) if live.trim_end() == self.generation => return Ok(self),
+                Err(unread) if unread.kind() != std::io::ErrorKind::NotFound => {}
+                // Nobody reads it, so the writer removes it.
+                _ => self.sealed = false,
+            }
+        }
+        switched.map(|()| self)
     }
 }
 
 impl Drop for GenerationWriter {
     fn drop(&mut self) {
         if !self.sealed {
-            let _ = std::fs::remove_dir_all(&self.staging);
+            // A process out of file descriptors can delete only an empty directory.
+            let _ = std::fs::remove_dir(&self.staging)
+                .or_else(|_| std::fs::remove_dir_all(&self.staging));
+            // `udlex verify` takes every directory of a bundle for a lexicon, so
+            // a first build that failed leaves none. This removes only an empty
+            // `.generations`.
+            let generations = self.root.join(GENERATIONS);
+            let _ = std::fs::remove_dir(&generations);
+            if self.created_root && !generations.exists() {
+                let _ = std::fs::remove_file(self.root.join(LOCK_FILE));
+                // NFS keeps a deleted file under another name until it is closed.
+                drop(self.lock.take());
+                let _ = std::fs::remove_dir(&self.root);
+            }
         }
     }
 }
 
-/// Opens the persistent writer lock without following a symlink and takes a
-/// non-blocking advisory lock. Never unlinked: a second writer could then
-/// lock a fresh inode while the first still holds the old one.
-fn open_writer_lock(path: &Path) -> Result<File> {
-    let mut options = OpenOptions::new();
-    options.create(true).read(true).write(true);
-    crate::secure_fs::no_follow(&mut options);
-    let mut lock = options.open(path).map_err(|source| Error::Io {
-        path: path.to_owned(),
+/// Makes an existing generation equal to the staged one of the same name. A
+/// file that differs is damaged, or another version of the compiler wrote it.
+/// The rest stays: a running program may have it mapped, and Windows does not
+/// replace a mapped file.
+fn repair(staging: &Path, kept: &Path) -> Result<()> {
+    let failed = |source| Error::Io {
+        path: kept.to_owned(),
         source,
-    })?;
-    let path_metadata = std::fs::symlink_metadata(path).map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    let file_metadata = lock.metadata().map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    if path_metadata.file_type().is_symlink()
-        || !path_metadata.is_file()
-        || !file_metadata.is_file()
-    {
-        return Err(Error::Invalid {
-            path: path.to_owned(),
-            message: "writer lock must be a regular file, not a symlink or special file".to_owned(),
-        });
+    };
+    let mut different = Vec::new();
+    for entry in std::fs::read_dir(staging).map_err(failed)? {
+        let name = entry.map_err(failed)?.file_name();
+        let (staged, existing) = (staging.join(&name), kept.join(&name));
+        if file_integrity(&existing).ok() != Some(file_integrity(&staged)?) {
+            different.push((staged, existing));
+        }
     }
-    if !crate::secure_fs::same_file(&path_metadata, &file_metadata) {
-        return Err(Error::Invalid {
-            path: path.to_owned(),
-            message: "writer lock path changed while it was opened".to_owned(),
-        });
+    for (staged, existing) in different {
+        std::fs::rename(staged, existing).map_err(failed)?;
     }
-    lock.try_lock().map_err(|error| Error::Io {
-        path: path.to_owned(),
-        source: error.into(),
-    })?;
-    lock.set_len(0).map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    writeln!(lock, "{}", std::process::id()).map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    lock.sync_all().map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    Ok(lock)
+    sync_directory_entry(kept)?;
+    std::fs::remove_dir_all(staging).map_err(failed)
 }
 
 /// Opens a regular file to flush it. Windows refuses `FlushFileBuffers` on a
@@ -288,7 +315,7 @@ fn sync_directory(directory: &Path) -> Result<()> {
         }
         if metadata.is_file() {
             open_for_sync(&path)
-                .and_then(|file| file.sync_all())
+                .and_then(|file| crate::secure_fs::sync(&file))
                 .map_err(|source| Error::Io {
                     path: path.clone(),
                     source,
@@ -298,21 +325,9 @@ fn sync_directory(directory: &Path) -> Result<()> {
     sync_directory_entry(directory)
 }
 
-/// Flushes the directory entry; best effort off Unix, where std cannot open
-/// a directory as a `File`.
 fn sync_directory_entry(directory: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        File::open(directory)
-            .and_then(|file| file.sync_all())
-            .map_err(|source| Error::Io {
-                path: directory.to_owned(),
-                source,
-            })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = directory;
-        Ok(())
-    }
+    crate::secure_fs::sync_directory(directory).map_err(|source| Error::Io {
+        path: directory.to_owned(),
+        source,
+    })
 }

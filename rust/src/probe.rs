@@ -6,10 +6,11 @@
 use std::borrow::Cow;
 
 use crate::format::SpanMultiword;
-use crate::normalization::{Casing, nfc};
-use crate::rule::{CaseKey, Rule};
+use crate::normalization::{Casing, into_nfc, is_plain, joins_backwards, nfc};
+use crate::rule::{CaseKey, MAX_FURTHER_RULES, Rule, ranked_bucket};
 
 mod prepared;
+mod spelling;
 
 #[cfg(test)]
 mod optimization_tests;
@@ -26,7 +27,8 @@ pub struct Options {
     pub use_entities: bool,
     /// Retry the isolated proper-name table with a lowercased key.
     pub use_entities_lower: bool,
-    /// Consult an explicitly loaded user dictionary before base common tables.
+    /// Consult an explicitly loaded user dictionary before base common tables;
+    /// a span asks it before the proper-name table too.
     pub use_user: bool,
     /// Consult the case-sensitive corpus table with the surface spelling.
     pub use_exact: bool,
@@ -35,6 +37,7 @@ pub struct Options {
     /// Retry the case-sensitive corpus table with the lowercased spelling.
     pub use_exact_lower: bool,
     /// Consult the merged offline dictionary/analyser table for unknown forms.
+    /// Leaving that data out altogether takes `use_external_lower: false` too.
     pub use_external: bool,
     /// Retry the external table with the lowercased spelling.
     pub use_external_lower: bool,
@@ -341,10 +344,11 @@ pub trait UserTables {
     fn exact(&self, key: &str) -> Option<Cow<'_, str>>;
     fn lower(&self, key: &str) -> Option<Cow<'_, str>>;
     fn is_empty(&self) -> bool;
+    fn lower_is_empty(&self) -> bool;
 }
 
 /// Zero-sized implementation used by every unchanged base-only entry point.
-struct NoUser;
+pub struct NoUser;
 
 impl UserTables for NoUser {
     const ENABLED: bool = false;
@@ -358,6 +362,10 @@ impl UserTables for NoUser {
     }
 
     fn is_empty(&self) -> bool {
+        true
+    }
+
+    fn lower_is_empty(&self) -> bool {
         true
     }
 }
@@ -436,6 +444,10 @@ impl UserTables for crate::UserDictionary {
     fn is_empty(&self) -> bool {
         self.is_empty()
     }
+
+    fn lower_is_empty(&self) -> bool {
+        self.meta().entries.lower == 0
+    }
 }
 
 /// Returns the lemma of one token.
@@ -451,17 +463,38 @@ pub fn lemma<'a, T: Tables + ?Sized>(
     lemma_with_info(tables, token, sentence_initial, options).lemma
 }
 
-/// Probes a base-only sentence with default options, checking empty tables once.
-pub fn lemmas<'a, T: Tables + ?Sized>(tables: &'a T, tokens: &[&'a str]) -> Vec<Cow<'a, str>> {
-    if tables.is_empty() {
+/// Probes a batch, checking empty tables once. `row` gives the sentence start and
+/// the options of each token.
+pub fn lemmas<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
+    tables: &'a T,
+    user: &'a U,
+    tokens: &[&'a str],
+    row: impl Fn(usize) -> (bool, Options),
+) -> Vec<Cow<'a, str>> {
+    let user_empty = user.is_empty();
+    if tables.is_empty() && user_empty {
         return tokens.iter().map(|token| Cow::Borrowed(*token)).collect();
     }
-    let options = Options::default();
     tokens
         .iter()
         .enumerate()
         .map(|(index, token)| {
-            lemma_with_tables(tables, &NoUser, token, index == 0, options, true).lemma
+            let (sentence_initial, options) = row(index);
+            let user_empty = user_empty || !options.use_user;
+            let (user_exact, exact) = raw_probes(user, options, user_empty);
+            // An exact hit goes straight into the vector: out of an `Answer` it is
+            // copied through the stack, and the next token waits for the copy.
+            if options.protected {
+                Cow::Borrowed(*token)
+            } else if user_exact && let Some(found) = user.exact(token) {
+                found
+            } else if exact && let Some(found) = tables.exact(token) {
+                found
+            } else if nothing_else_answers(tables, options, user_empty) {
+                Cow::Borrowed(*token)
+            } else {
+                lemma_after_exact(tables, user, token, sentence_initial, options, user_empty).lemma
+            }
         })
         .collect()
 }
@@ -553,6 +586,23 @@ fn lemma_with_layer<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
     lemma_with_tables(tables, user, token, sentence_initial, options, user_empty)
 }
 
+/// Whether the user's and the base exact table see the token as it stands:
+/// stored keys are NFC, so a byte-exact hit needs no normalisation.
+#[inline]
+fn raw_probes<U: UserTables + ?Sized>(
+    user: &U,
+    options: Options,
+    user_empty: bool,
+) -> (bool, bool) {
+    // Entity lookups retain their precedence.
+    let no_entity_probe = !options.use_entities && !options.use_entities_lower;
+    let user_exact = U::ENABLED && !user_empty && no_entity_probe;
+    // A user row must be able to override even an exact base row, and the
+    // lowercase ones are not read yet.
+    let exact = options.use_exact && no_entity_probe && (user_empty || user.lower_is_empty());
+    (user_exact, exact)
+}
+
 // Separate known-answer checks from normalisation and table probing.
 #[inline]
 fn lemma_with_tables<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
@@ -563,44 +613,55 @@ fn lemma_with_tables<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
     options: Options,
     user_empty: bool,
 ) -> Answer<'a> {
-    // Stored keys are NFC, so a byte-exact hit needs no normalisation. Entity
-    // lookups retain their precedence; only misses inspect the remaining tables.
-    let no_entity_probe = !options.use_entities && !options.use_entities_lower;
-    let raw_user_exact_missed = U::ENABLED && !user_empty && no_entity_probe;
-    if raw_user_exact_missed && let Some(found) = user.exact(token) {
+    let (user_exact, exact) = raw_probes(user, options, user_empty);
+    if user_exact && let Some(found) = user.exact(token) {
         return Answer {
             lemma: found,
             source: Source::User,
         };
     }
-    // A populated user layer must be able to override even an exact base row,
-    // so the base exact fast path runs only without one.
-    let raw_exact_missed = options.use_exact && no_entity_probe && user_empty;
-    if raw_exact_missed && let Some(found) = tables.exact(token) {
+    if exact && let Some(found) = tables.exact(token) {
         return Answer {
             lemma: found,
             source: Source::Exact,
         };
     }
-    // Stop before NFC when nothing else can answer; an entity-only bundle
-    // still continues to its entity tables.
-    let base_common_empty = tables.common_is_empty();
-    let common_empty = base_common_empty && user_empty;
-    if common_empty && no_entity_probe {
+    if nothing_else_answers(tables, options, user_empty) {
         return Answer {
             lemma: Cow::Borrowed(token),
             source: Source::Identity,
         };
     }
-    if common_empty && tables.is_empty() {
-        return Answer {
-            lemma: Cow::Borrowed(token),
-            source: Source::Identity,
-        };
+    lemma_after_exact(tables, user, token, sentence_initial, options, user_empty)
+}
+
+/// Whether a token that the exact tables do not hold is its own lemma: a
+/// dictionary of names alone answers nothing unless an entity probe is on.
+#[inline]
+fn nothing_else_answers<T: Tables + ?Sized>(
+    tables: &T,
+    options: Options,
+    user_empty: bool,
+) -> bool {
+    let entity_probe = options.use_entities || options.use_entities_lower;
+    user_empty && tables.common_is_empty() && (!entity_probe || tables.is_empty())
+}
+
+/// The rest of the probe for a token the exact tables do not hold as it stands.
+#[inline]
+fn lemma_after_exact<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
+    tables: &'a T,
+    user: &'a U,
+    token: &'a str,
+    sentence_initial: bool,
+    options: Options,
+    user_empty: bool,
+) -> Answer<'a> {
+    if !is_plain(token, tables.casing()) {
+        return spelling::lemma(tables, user, token, sentence_initial, options, user_empty);
     }
-    let normalised = nfc(token);
     if options.use_entities
-        && let Some(found) = tables.entities(&normalised)
+        && let Some(found) = tables.entities(token)
     {
         return Answer {
             lemma: found,
@@ -608,22 +669,20 @@ fn lemma_with_tables<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
         };
     }
 
-    // A borrowed NFC is the same bytes the raw exact probe already missed.
-    let exact_already_missed = raw_exact_missed && matches!(normalised, Cow::Borrowed(_));
+    let (user_exact_already_missed, exact_already_missed) = raw_probes(user, options, user_empty);
     prepared::continue_with(
         tables,
         token,
         sentence_initial,
         options,
         &prepared::Prepared {
-            normalised: &normalised,
-            lowered: None,
+            normalised: token,
             casing: tables.casing(),
-            base_common_empty,
+            base_common_empty: tables.common_is_empty(),
             user_empty,
             exact_already_missed,
-            user_exact_already_missed: raw_user_exact_missed
-                && matches!(normalised, Cow::Borrowed(_)),
+            user_exact_already_missed,
+            respelled: false,
         },
         user,
     )
@@ -631,9 +690,13 @@ fn lemma_with_tables<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
 
 /// A neighbour as context keys spell it: NFC, then lowercased.
 pub fn context_word(word: &str, casing: Casing) -> Cow<'_, str> {
-    match nfc(word) {
-        Cow::Borrowed(word) => casing.lowercase(word),
-        Cow::Owned(word) => Cow::Owned(casing.lowercase(&word).into_owned()),
+    lowercased(nfc(word), casing)
+}
+
+fn lowercased(text: Cow<'_, str>, casing: Casing) -> Cow<'_, str> {
+    match text {
+        Cow::Borrowed(text) => casing.lowercase(text),
+        Cow::Owned(text) => Cow::Owned(casing.lowercase(&text).into_owned()),
     }
 }
 
@@ -656,18 +719,15 @@ pub fn in_context<'a, T: Tables + ?Sized>(
     if answer.source != Source::Exact {
         return answer;
     }
-    let form = nfc(token);
-    let casing = tables.casing();
+    let form = spelling::stored(tables, nfc(token));
+    let neighbour = |word| spelling::stored(tables, context_word(word, tables.casing()));
     let features = [
         (
             CONTEXT_UPOS,
             upos.filter(|tag| !tag.is_empty()).map(Cow::Borrowed),
         ),
-        (
-            CONTEXT_PREVIOUS,
-            previous.map(|word| context_word(word, casing)),
-        ),
-        (CONTEXT_NEXT, next.map(|word| context_word(word, casing))),
+        (CONTEXT_PREVIOUS, previous.map(neighbour)),
+        (CONTEXT_NEXT, next.map(neighbour)),
     ];
     let mut key = String::new();
     for (feature, value) in features {
@@ -710,7 +770,8 @@ pub fn recase_surface(answer: &mut Answer<'_>, form: &str, sentence_initial: boo
 
 #[inline(never)]
 fn recase_eligible_surface(answer: &mut Answer<'_>, form: &str, casing: Casing) {
-    let lower_form = casing.lowercase(form);
+    let form = nfc(form);
+    let lower_form = casing.lowercase(&form);
     let lower_lemma = casing.lowercase(&answer.lemma);
     if lower_form.chars().count() != form.chars().count()
         || lower_lemma.chars().count() != answer.lemma.chars().count()
@@ -765,21 +826,22 @@ fn recase_word(word: &str, pattern: &str, casing: Casing, result: &mut String) {
 /// Carries the surface casing onto an answer spelled entirely lowercase.
 ///
 /// Word by word when the word counts agree, otherwise the whole answer by the
-/// whole surface. An answer with any capital, or a span not opening with one,
-/// passes untouched.
+/// whole surface. Each part of a double name is a word: `Йоан-Павел`. An answer
+/// with any capital, or a span not opening with one, passes untouched.
 fn inherit_surface_case<'a>(span: &str, lemma: Cow<'a, str>, casing: Casing) -> Cow<'a, str> {
     if !span.chars().next().is_some_and(char::is_uppercase) || lemma.chars().any(char::is_uppercase)
     {
         return lemma;
     }
+    let separates = |c: char| c.is_whitespace() || matches!(c, '-' | '\u{2010}' | '\u{2011}');
     let mut result = String::with_capacity(lemma.len().saturating_add(8));
-    let mut patterns = span.split_whitespace();
+    let mut patterns = span.split(separates).filter(|word| !word.is_empty());
     let mut remainder: &str = &lemma;
     let mut same_word_count = true;
-    while let Some(position) = remainder.find(|c: char| !c.is_whitespace()) {
+    while let Some(position) = remainder.find(|c| !separates(c)) {
         let (gap, tail) = remainder.split_at(position);
         result.push_str(gap);
-        let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+        let end = tail.find(separates).unwrap_or(tail.len());
         let (word, rest) = tail.split_at(end);
         let Some(pattern) = patterns.next() else {
             same_word_count = false;
@@ -811,8 +873,31 @@ fn convention_case<'a>(
     }
 }
 
-/// One token treated as a complete span: entity keys first, then the token
-/// chain with the entity probes off (they were just asked).
+/// The user's override of a whole span, exactly as the user wrote it.
+fn user_span_answer<'a, U: UserTables + ?Sized>(
+    user: &'a U,
+    normalised: &str,
+    options: Options,
+    casing: Casing,
+) -> Option<Answer<'a>> {
+    if !U::ENABLED || !options.use_user || user.is_empty() {
+        return None;
+    }
+    if let Some(lemma) = user.exact(normalised) {
+        return Some(Answer {
+            lemma,
+            source: Source::User,
+        });
+    }
+    let lemma = user.lower(&casing.lowercase(normalised))?;
+    Some(Answer {
+        lemma,
+        source: Source::UserLower,
+    })
+}
+
+/// One token treated as a complete span: the user's override, then entity
+/// keys, then the rest of the token chain.
 ///
 /// Also the per-word step of composing a multiword span.
 fn token_span_answer<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
@@ -824,52 +909,56 @@ fn token_span_answer<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
     conventions: SpanConventions,
     casing: Casing,
 ) -> Answer<'a> {
-    let normalised = nfc(token);
-    if let Some(found) = tables.entities(&normalised) {
-        return Answer {
-            lemma: convention_case(token, found, casing, conventions),
-            source: Source::Entity,
-        };
-    }
-    let prepared_lowered = if options.use_entities_lower {
-        let lowered = casing.lowercase(&normalised);
-        if lowered != normalised
-            && let Some(found) = tables.entities_lower(&lowered)
-        {
+    let options = Options {
+        use_entities: true,
+        ..options
+    };
+    let plain = is_plain(token, casing);
+    let normalised = if plain {
+        Cow::Borrowed(token)
+    } else {
+        nfc(token)
+    };
+    let ask = |word: &str, options: Options| {
+        if let Some(answer) = user_span_answer(user, word, options, casing) {
+            return answer;
+        }
+        if let Some(lemma) = tables.entities(word) {
             return Answer {
-                lemma: convention_case(token, found, casing, conventions),
-                source: Source::EntityLower,
+                lemma,
+                source: Source::Entity,
             };
         }
-        Some(lowered)
-    } else {
-        None
+        prepared::continue_with(
+            tables,
+            token,
+            sentence_initial,
+            options,
+            &prepared::Prepared {
+                normalised: word,
+                casing,
+                base_common_empty: tables.common_is_empty(),
+                user_empty: true,
+                exact_already_missed: false,
+                user_exact_already_missed: false,
+                respelled: false,
+            },
+            &NoUser,
+        )
     };
-    let mut common = options;
-    common.use_entities = false;
-    common.use_entities_lower = false;
-    let mut answer = prepared::continue_with(
-        tables,
-        token,
-        sentence_initial,
-        common,
-        &prepared::Prepared {
-            normalised: &normalised,
-            lowered: prepared_lowered.as_deref(),
-            casing,
-            base_common_empty: tables.common_is_empty(),
-            user_empty: !U::ENABLED || !common.use_user || user.is_empty(),
-            exact_already_missed: false,
-            user_exact_already_missed: false,
-        },
-        user,
-    );
-    // A rule answers from the lowercased form (`BioNTech` → `Biontech`).
-    if answer.source == Source::Rule {
-        recase_surface(&mut answer, token, false, casing);
+    let mut answer = if plain {
+        ask(token, options)
+    } else {
+        spelling::nearest(&normalised, casing, options, ask)
+    };
+    match answer.source {
+        Source::User | Source::UserLower => return answer,
+        // A rule answers from the lowercased form (`BioNTech` → `Biontech`).
+        Source::Rule => recase_surface(&mut answer, &normalised, false, casing),
+        _ => {}
     }
     Answer {
-        lemma: convention_case(token, answer.lemma, casing, conventions),
+        lemma: convention_case(&normalised, answer.lemma, casing, conventions),
         source: answer.source,
     }
 }
@@ -938,7 +1027,7 @@ fn apply_phrase_pattern(
     if fields.next().is_some() {
         return None;
     }
-    Some(result)
+    Some(into_nfc(result))
 }
 
 /// Returns the canonical text of one already-delimited entity span.
@@ -946,9 +1035,9 @@ fn apply_phrase_pattern(
 /// `span` is exactly `tokens` joined by `separators` (`None` means single
 /// spaces); a single-token span may pass an empty `tokens`.
 ///
-/// Order, as measured: the entity table with the whole span (exact, then
-/// lowercase); a single word then falls through to the token chain; a
-/// multiword span tries phrase patterns, then the [`SpanConventions`]
+/// Order: the user's override of the whole span, then the entity table with it
+/// (exact, then lowercase); a single word then falls through to the token
+/// chain; a multiword span tries phrase patterns, then the [`SpanConventions`]
 /// composition, and otherwise comes back unchanged.
 pub fn span_lemma_with_info<'a, T: Tables + ?Sized>(
     tables: &'a T,
@@ -1018,19 +1107,20 @@ fn span_lemma_with_layer<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
         );
     }
     let normalised = nfc(span);
+    if let Some(answer) = user_span_answer(user, &normalised, options, casing) {
+        return answer;
+    }
     if let Some(found) = tables.entities(&normalised) {
         return Answer {
-            lemma: convention_case(span, found, casing, conventions),
+            lemma: convention_case(&normalised, found, casing, conventions),
             source: Source::Entity,
         };
     }
     if options.use_entities_lower {
         let lowered = casing.lowercase(&normalised);
-        if lowered != normalised
-            && let Some(found) = tables.entities_lower(&lowered)
-        {
+        if let Some(found) = tables.entities_lower(&lowered) {
             return Answer {
-                lemma: convention_case(span, found, casing, conventions),
+                lemma: convention_case(&normalised, found, casing, conventions),
                 source: Source::EntityLower,
             };
         }
@@ -1041,7 +1131,7 @@ fn span_lemma_with_layer<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
             .and_then(|pattern| apply_phrase_pattern(tokens, separators, &pattern))
     {
         return Answer {
-            lemma: convention_case(span, Cow::Owned(rewritten), casing, conventions),
+            lemma: convention_case(&normalised, Cow::Owned(rewritten), casing, conventions),
             source: Source::Phrase,
         };
     }
@@ -1107,17 +1197,21 @@ pub fn answered_with_user<T: Tables + ?Sized>(
         .is_known()
 }
 
-/// Applies the longest matching suffix rule; a stop marker there gives up
-/// rather than falling back to a vaguer rule.
+/// Applies a rule of the longest matching suffix: the likeliest one that leads
+/// to a known lemma, else the likeliest. A stop marker there gives up rather
+/// than falling back to a vaguer suffix.
 fn guess<T: Tables + ?Sized>(
     tables: &T,
     token: &str,
     lowered: &str,
     sentence_initial: bool,
+    options: Options,
 ) -> Option<String> {
     let max_suffix = tables.max_suffix();
+    // Most words open with a lowercase letter, which is quicker to look up.
+    let letter = |character: char| character.is_lowercase() || character.is_alphabetic();
     // Punctuation, digits and symbols carry no inflection (`.` → `ој` in mk_mtb).
-    if max_suffix == 0 || !lowered.chars().any(char::is_alphabetic) {
+    if max_suffix == 0 || !lowered.chars().any(letter) {
         return None;
     }
     let bucket = CaseKey::of(token, sentence_initial).byte();
@@ -1135,8 +1229,37 @@ fn guess<T: Tables + ?Sized>(
     }
 
     while length > 0 {
-        if let Some((rule, add)) = tables.rule(bucket, &lowered[start..]) {
-            return rule.apply_with(lowered, &add, tables.casing());
+        let suffix = &lowered[start..];
+        if let Some(first) = tables.rule(bucket, suffix) {
+            let apply = |(rule, add): &(Rule, Cow<'_, str>)| {
+                let lemma = rule.apply_with(lowered, add, tables.casing())?;
+                Some(if joins_backwards(add) {
+                    into_nfc(lemma)
+                } else {
+                    lemma
+                })
+            };
+            let mut further = (1..=MAX_FURTHER_RULES)
+                .map_while(|rank| tables.rule(ranked_bucket(bucket, rank), suffix))
+                .peekable();
+            if further.peek().is_none() {
+                return apply(&first);
+            }
+            let known = |candidate: &(Rule, Cow<'_, str>)| {
+                // Three letters of the word have to stay, or any short lemma fits.
+                lowered
+                    .chars()
+                    .rev()
+                    .nth(candidate.0.cut.saturating_add(2))?;
+                let lemma = apply(candidate)?;
+                let is_lemma = |found: Option<Cow<'_, str>>| found.is_some_and(|x| x == lemma);
+                ((options.use_exact && is_lemma(tables.exact(&lemma)))
+                    || (options.use_external && is_lemma(tables.external(&lemma))))
+                .then_some(lemma)
+            };
+            return known(&first)
+                .or_else(|| further.find_map(|candidate| known(&candidate)))
+                .or_else(|| apply(&first));
         }
         // Drop the suffix's leading character; its lead byte spells its length.
         let &lead = bytes.get(start)?;

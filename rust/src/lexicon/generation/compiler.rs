@@ -7,8 +7,9 @@ use yada::builder::DoubleArrayBuilder;
 
 use super::super::{
     Codec, DEFAULT_TRAFFIC, DEFAULT_TRAFFIC_PARADIGM, ENTITY_ENCODING, Error, FORMAT_VERSION,
-    Lexicon, Meta, NORMALIZATION, PHRASE_CODEC, Result, SOURCES, VALUE_WIDTH, build_phrase_table,
-    file_integrity, read_metadata, resolve_generation, runtime_files, validate_meta,
+    GENERATIONS, Lexicon, Meta, NORMALIZATION, PHRASE_CODEC, Result, SOURCES, VALUE_WIDTH,
+    build_phrase_table, file_integrity, read_metadata, resolve_generation, runtime_files,
+    validate_meta,
 };
 use super::identity::{content_generation_id, render_meta};
 use super::lookup::{PreparedTable, prepare_table};
@@ -100,7 +101,8 @@ fn has_sources(directory: &Path) -> Result<bool> {
 }
 
 impl GenerationWriter {
-    fn compile_and_seal_inner(mut self) -> Result<(Self, Compiled, String)> {
+    /// Compiles the staged sources and opens the result as a reader would.
+    fn compile_staged(&mut self) -> Result<(Compiled, String)> {
         let meta_path = self.directory().join("meta.json");
         let mut meta: serde_json::Value = serde_json::from_str(&read_metadata(&meta_path)?)
             .map_err(|source| Error::Meta {
@@ -115,6 +117,10 @@ impl GenerationWriter {
         if let Ok(Some(plan)) = plan_compaction(self.directory(), &strings) {
             apply_compaction(self.directory(), &mut strings, &plan)?;
         }
+        // The identity covers every file in the directory, so it is taken
+        // before a table is prepared there under a temporary name.
+        let generation = content_generation_id(self.directory(), &meta, "compiled-source", &[])?;
+        self.assign_generation(generation);
         let external =
             probe_share(&meta, LookupTableKind::External, &meta_path).and_then(|traffic| {
                 prepare_table(
@@ -136,8 +142,6 @@ impl GenerationWriter {
                 return Err(external_error);
             }
         };
-        let generation = content_generation_id(self.directory(), &meta, "compiled-source", &[])?;
-        self.assign_generation(generation);
         let generation = self.id().to_owned();
         let outcome = compile_generation(
             self.directory(),
@@ -146,23 +150,23 @@ impl GenerationWriter {
             &strings,
             prepared_external,
         )?;
-        let final_path = self.seal()?.to_owned();
-        Lexicon::open(&final_path)?;
-        Ok((self, outcome, generation))
+        Lexicon::open(self.directory())?;
+        Ok((outcome, generation))
     }
 
     /// Compiles and validates an immutable generation without changing readers.
-    pub(crate) fn compile_and_seal(self) -> Result<(Compiled, String)> {
-        let (_writer, outcome, generation) = self.compile_and_seal_inner()?;
-        Ok((outcome, generation))
+    pub(crate) fn compile_and_seal(mut self) -> Result<(Compiled, String)> {
+        let outcome = self.compile_staged()?;
+        self.seal()?;
+        Ok(outcome)
     }
 
     /// Compiles this private source generation, validates the complete leaf,
     /// and only then changes the root pointer.
-    pub(crate) fn compile_and_publish_identified(self) -> Result<(Compiled, String)> {
-        let (writer, outcome, generation) = self.compile_and_seal_inner()?;
-        writer.publish()?;
-        Ok((outcome, generation))
+    pub(crate) fn compile_and_publish_identified(mut self) -> Result<(Compiled, String)> {
+        let outcome = self.compile_staged()?;
+        self.publish()?;
+        Ok(outcome)
     }
 
     pub(crate) fn compile_and_publish(self) -> Result<Compiled> {
@@ -198,8 +202,7 @@ impl GenerationWriter {
         self.assign_generation(generation);
         let generation = self.id().to_owned();
         let outcome = migrate_generation(self.directory(), &mut meta, &generation, &strings)?;
-        let final_path = self.seal()?.to_owned();
-        Lexicon::open(&final_path)?;
+        Lexicon::open(self.directory())?;
         self.publish()?;
         Ok(outcome)
     }
@@ -245,6 +248,13 @@ fn migrate_generation(
     })
 }
 
+/// Starts a writer on a lexicon that exists. Any other directory stays
+/// untouched: a writer creates its lock and its staging directory there.
+fn begin_rewrite(root: &Path) -> Result<GenerationWriter> {
+    read_metadata(&resolve_generation(root)?.directory.join("meta.json"))?;
+    GenerationWriter::begin(root)
+}
+
 /// Compiles the sorted TSV files a build produced into lookup tables,
 /// recording each table's codec under `codecs` in `meta.json`.
 ///
@@ -261,8 +271,8 @@ fn migrate_generation(
 /// [`FORMAT_VERSION`], so compiling an accepted older source migrates it.
 pub fn compile(directory: impl AsRef<Path>) -> Result<Compiled> {
     let root = directory.as_ref();
+    let writer = begin_rewrite(root)?;
     // Resolve only after taking the writer lock, so `current` cannot move.
-    let writer = GenerationWriter::begin(root)?;
     let resolved = resolve_generation(root)?;
     let source_directory = resolved.directory;
     let source_meta_path = source_directory.join("meta.json");
@@ -357,21 +367,25 @@ pub fn compile(directory: impl AsRef<Path>) -> Result<Compiled> {
     writer.compile_and_publish()
 }
 
-/// Publishes a runtime-only copy of the active generation; the active one is
-/// never edited in place.
+/// Publishes a copy of the active generation without its sources, then deletes
+/// the sources of all others. Returns whether there were any.
+///
+/// The tables of the others stay: a program that is just loading opens them by
+/// path, and one that runs udlex 1.0 does so even later.
 ///
 /// # Errors
 ///
 /// Returns an error when the active generation is invalid, its source set is
-/// partial, a runtime file is not regular, or publication fails.
+/// partial, a runtime file is not regular, publication fails, or a source
+/// cannot be deleted.
 pub fn prune(directory: impl AsRef<Path>) -> Result<bool> {
     let root = directory.as_ref();
-    let mut writer = GenerationWriter::begin(root)?;
+    let mut writer = begin_rewrite(root)?;
     let resolved = resolve_generation(root)?;
     // Verify hashes and table cross-references before copying anything.
     Lexicon::open(root)?;
     if !has_sources(&resolved.directory)? {
-        return Ok(false);
+        return delete_sources(root);
     }
     let meta_path = resolved.directory.join("meta.json");
     let mut value: serde_json::Value =
@@ -400,10 +414,39 @@ pub fn prune(directory: impl AsRef<Path>) -> Result<bool> {
         })?
         .insert("generation".to_owned(), writer.id().into());
     write_file(&writer.directory().join("meta.json"), &render_meta(&value))?;
-    let leaf = writer.seal()?.to_owned();
-    Lexicon::open(&leaf)?;
-    writer.publish()?;
-    Ok(true)
+    Lexicon::open(writer.directory())?;
+    // The writer keeps the lock, so nobody compiles from what is deleted.
+    let _writer = writer.publish()?;
+    delete_sources(root)
+}
+
+/// Deletes the sources in every generation of a lexicon whose active one has
+/// none, and returns whether there were any.
+fn delete_sources(root: &Path) -> Result<bool> {
+    let generations = root.join(GENERATIONS);
+    let failed = |source| Error::Io {
+        path: generations.clone(),
+        source,
+    };
+    // Before there were generations, the root itself held a lexicon.
+    let mut directories = Vec::new();
+    if root.join("meta.json").exists() {
+        directories.push(root.to_owned());
+    }
+    for entry in std::fs::read_dir(&generations).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        if entry.file_type().map_err(failed)?.is_dir() {
+            directories.push(entry.path());
+        }
+    }
+    let mut deleted = false;
+    for directory in directories {
+        for source in SOURCES.map(|name| directory.join(name)) {
+            deleted |= source.exists();
+            remove(&source)?;
+        }
+    }
+    Ok(deleted)
 }
 
 /// Cuts the pool's tail that only long `hybrid` keys referenced: their records
@@ -414,6 +457,16 @@ fn truncate_pool(
     meta: &Meta,
     value: &mut serde_json::Value,
 ) -> Result<()> {
+    // A table carried over from an older format names the lemmas of long keys too.
+    let names_all = |file: &String| {
+        ["exact.", "lower.", "external."]
+            .iter()
+            .any(|table| file.starts_with(table))
+            && !file.ends_with(".hybrid")
+    };
+    if meta.files.keys().any(names_all) {
+        return Ok(());
+    }
     let meta_path = sources.join("meta.json");
     let count = meta
         .entries
@@ -500,10 +553,6 @@ fn copy_regular_with(source: &Path, destination: &Path, after_open: impl FnOnce(
                 path: source.to_owned(),
                 message: "compiler inputs must be regular files, not symlinks".to_owned(),
             },
-            OpenRegularError::Changed => Error::Invalid {
-                path: source.to_owned(),
-                message: "compiler input path changed while it was opened".to_owned(),
-            },
         })?;
 
     after_open();
@@ -517,10 +566,6 @@ fn copy_regular_with(source: &Path, destination: &Path, after_open: impl FnOnce(
             source: source_error,
         })?;
     let copied = std::io::copy(&mut input, &mut output).map_err(|source_error| Error::Io {
-        path: destination.to_owned(),
-        source: source_error,
-    })?;
-    output.sync_all().map_err(|source_error| Error::Io {
         path: destination.to_owned(),
         source: source_error,
     })?;
@@ -818,6 +863,34 @@ mod tests {
         let lexicon = Lexicon::open(&root).unwrap();
         assert_eq!(lexicon.meta().entries.get("strings"), Some(&1));
         assert_eq!(lexicon.lemma("known", false), "known-lemma");
+        assert_eq!(lexicon.lemma("lemma0042s", false), "lemma0042");
+    }
+
+    #[test]
+    fn pruning_keeps_the_strings_a_table_of_an_older_format_names() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("xx_external_map");
+        publish_sparse_external(&root, "");
+        let directory = resolve_generation(&root).unwrap().directory;
+        let table = directory.join("external.map");
+        let rows = read_rows(&directory.join("external.tsv")).unwrap();
+        let map = fst::Map::from_iter(rows).unwrap();
+        write_file(&table, map.as_fst().as_bytes()).unwrap();
+        let meta_path = directory.join("meta.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_str(&read_metadata(&meta_path).unwrap()).unwrap();
+        *meta.pointer_mut("/format_version").unwrap() = 4.into();
+        *meta.pointer_mut("/codecs/external").unwrap() = "map".into();
+        let files = meta.pointer_mut("/files").unwrap();
+        let files = files.as_object_mut().unwrap();
+        files.remove("external.hybrid").unwrap();
+        let integrity = serde_json::to_value(file_integrity(&table).unwrap()).unwrap();
+        files.insert("external.map".to_owned(), integrity);
+        write_file(&meta_path, &render_meta(&meta)).unwrap();
+
+        assert!(compile(&root).unwrap().from_sources);
+        assert!(prune(&root).unwrap());
+        let lexicon = Lexicon::open(&root).unwrap();
         assert_eq!(lexicon.lemma("lemma0042s", false), "lemma0042");
     }
 

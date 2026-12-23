@@ -8,14 +8,25 @@ use indexmap::IndexMap;
 
 use super::context_keys::Observations;
 use super::corpus::{TrainingData, read_training_data};
-use super::input::{exists_nonempty, for_each_line, verify_expected};
+use super::input::{for_each_line, verify_expected};
 use super::{Error, ObservedInput, Result, Spec};
 use crate::lexicon::FileIntegrity;
 use crate::normalization::scripts_compatible;
-use crate::train::{ExternalResolver, Pair};
+use crate::train::{ExternalResolver, Pair, validate_key, validate_string};
 
 type LemmaPairs = Vec<(String, String)>;
 type ObservedLemmaPairs = (LemmaPairs, Vec<ObservedInput>);
+
+/// Refuses a pair that no table can hold while its line is still known.
+fn check_storable(path: &Path, line: usize, form: &str, lemma: &str) -> Result<()> {
+    validate_key(form)
+        .and_then(|()| validate_string(lemma))
+        .map_err(|refusal| Error::Paradigm {
+            path: path.to_owned(),
+            line,
+            message: refusal.to_string(),
+        })
+}
 
 /// Streams an external `form -> lemma` table without hiding corrupt rows.
 fn for_each_paradigm(
@@ -26,9 +37,6 @@ fn for_each_paradigm(
     mut visit: impl FnMut(usize, String, String, bool, bool) -> Result<()>,
 ) -> Result<FileIntegrity> {
     for_each_line(path, |line_number, line| {
-        if legacy_tolerances && line.is_empty() {
-            return Ok(());
-        }
         if line
             .chars()
             .any(|character| character != '\t' && character.is_control())
@@ -39,7 +47,7 @@ fn for_each_paradigm(
                 message: "rows may not contain control characters other than tab".to_owned(),
             });
         }
-        if legacy_tolerances && line.starts_with("# ") {
+        if legacy_tolerances && (line.trim().is_empty() || line.starts_with("# ")) {
             return Ok(());
         }
         let mut columns = line.split('\t');
@@ -50,6 +58,8 @@ fn for_each_paradigm(
                 message: "expected at least two tab-separated columns".to_owned(),
             });
         };
+        // Text is never cut into a token with a space at its edge.
+        let (first, second) = (first.trim(), second.trim());
         if first.is_empty() || second.is_empty() {
             if legacy_tolerances {
                 return Ok(());
@@ -58,13 +68,6 @@ fn for_each_paradigm(
                 path: path.to_owned(),
                 line: line_number,
                 message: "the first two columns must be non-empty".to_owned(),
-            });
-        }
-        if first.trim().is_empty() || second.trim().is_empty() {
-            return Err(Error::Paradigm {
-                path: path.to_owned(),
-                line: line_number,
-                message: "the first two columns must not be whitespace-only".to_owned(),
             });
         }
         let (lemma, form) = if lemma_first {
@@ -76,6 +79,7 @@ fn for_each_paradigm(
             unicode_normalization::is_nfc(form) && unicode_normalization::is_nfc(lemma);
         let normalized_form = crate::normalization::nfc(form);
         let normalized_lemma = crate::normalization::nfc(lemma);
+        check_storable(path, line_number, &normalized_form, &normalized_lemma)?;
         let compatible_scripts = scripts_compatible(&normalized_form, &normalized_lemma, iso639_3);
         visit(
             line_number,
@@ -130,9 +134,7 @@ pub(super) fn training_signal_observed(
     spec: &Spec<'_>,
 ) -> Result<(Option<TrainingSignal>, Vec<ObservedInput>)> {
     let mut observed = Vec::new();
-    if let Some(train) = spec.train
-        && exists_nonempty(train)?
-    {
+    if let Some(train) = spec.train {
         let (
             TrainingData {
                 pairs,
@@ -167,9 +169,6 @@ pub(super) fn training_signal_observed(
         }
     }
     for (index, paradigm) in spec.paradigms.iter().enumerate() {
-        if !exists_nonempty(&paradigm.path)? {
-            continue;
-        }
         let (raw_pairs, integrity) = read_paradigm_with_policy(
             &paradigm.path,
             paradigm.lemma_first,
@@ -221,7 +220,7 @@ pub(super) fn external_pairs_observed(
     let mut pairs = IndexMap::new();
     let mut observed = Vec::new();
     for (index, paradigm) in spec.paradigms.iter().enumerate() {
-        if training_paradigm == Some(index) || !exists_nonempty(&paradigm.path)? {
+        if training_paradigm == Some(index) {
             continue;
         }
         let integrity = if paradigm.normalized_unique {
@@ -274,54 +273,57 @@ pub(super) fn entity_pairs_observed(
     let mut decisions = IndexMap::new();
     let mut observed = Vec::new();
     for paradigm in spec.entities {
-        if exists_nonempty(&paradigm.path)? {
-            let integrity = for_each_entity(
-                &paradigm.path,
-                paradigm.lemma_first,
-                |form, lemma, semantics| {
-                    if !form.chars().any(char::is_whitespace) && claimed.contains(form.as_str()) {
-                        return;
+        let integrity = for_each_entity(
+            &paradigm.path,
+            paradigm.lemma_first,
+            |form, lemma, semantics| {
+                if !form.chars().any(char::is_whitespace) && claimed.contains(form.as_str()) {
+                    return;
+                }
+                match semantics {
+                    // An alias may name another entity; protection always wins.
+                    EntitySemantics::Identity => {
+                        decisions.insert(form, EntityDecision::Protection);
                     }
-                    match semantics {
-                        // An alias may name another entity; protection always wins.
-                        EntitySemantics::Identity => {
-                            decisions.insert(form, EntityDecision::Protection);
+                    EntitySemantics::Inflection
+                        if !scripts_compatible(&form, &lemma, spec.iso639_3) =>
+                    {
+                        decisions.insert(form, EntityDecision::Protection);
+                    }
+                    EntitySemantics::Inflection => match decisions.entry(form) {
+                        indexmap::map::Entry::Vacant(entry) => {
+                            entry.insert(EntityDecision::Rewrite(lemma));
                         }
-                        EntitySemantics::Inflection
-                            if !scripts_compatible(&form, &lemma, spec.iso639_3) =>
-                        {
-                            decisions.insert(form, EntityDecision::Protection);
-                        }
-                        EntitySemantics::Inflection => match decisions.entry(form) {
-                            indexmap::map::Entry::Vacant(entry) => {
-                                entry.insert(EntityDecision::Rewrite(lemma));
+                        indexmap::map::Entry::Occupied(mut entry) => match entry.get() {
+                            EntityDecision::Protection | EntityDecision::Conflict(..) => {}
+                            EntityDecision::Rewrite(existing) if *existing == lemma => {}
+                            EntityDecision::Rewrite(existing) => {
+                                let existing = existing.clone();
+                                entry.insert(EntityDecision::Conflict(existing, lemma));
                             }
-                            indexmap::map::Entry::Occupied(mut entry) => match entry.get() {
-                                EntityDecision::Protection | EntityDecision::Conflict => {}
-                                EntityDecision::Rewrite(existing) if *existing == lemma => {}
-                                EntityDecision::Rewrite(_) => {
-                                    entry.insert(EntityDecision::Conflict);
-                                }
-                            },
                         },
-                    }
-                },
-            )?;
-            verify_expected(&paradigm.path, &integrity, paradigm.expected.as_ref())?;
-            observed.push(ObservedInput {
-                role: "entity",
-                label: paradigm.label.clone(),
-                path: paradigm.path.clone(),
-                integrity,
-            });
-        }
+                    },
+                }
+            },
+        )?;
+        verify_expected(&paradigm.path, &integrity, paradigm.expected.as_ref())?;
+        observed.push(ObservedInput {
+            role: "entity",
+            label: paradigm.label.clone(),
+            path: paradigm.path.clone(),
+            integrity,
+        });
     }
     Ok((
         decisions
             .into_iter()
-            .map(|(form, decision)| match decision {
-                EntityDecision::Rewrite(lemma) => (form, lemma),
-                EntityDecision::Protection | EntityDecision::Conflict => (form.clone(), form),
+            .flat_map(|(form, decision)| {
+                let (lemma, other) = match decision {
+                    EntityDecision::Protection => (form.clone(), None),
+                    EntityDecision::Rewrite(lemma) => (lemma, None),
+                    EntityDecision::Conflict(lemma, other) => (lemma, Some((form.clone(), other))),
+                };
+                std::iter::once((form, lemma)).chain(other)
             })
             .collect(),
         observed,
@@ -365,8 +367,9 @@ enum EntityDecision {
     Protection,
     /// One or more morphological sources agree on this lemma.
     Rewrite(String),
-    /// Morphological sources disagree, so the surface must survive unchanged.
-    Conflict,
+    /// Morphological sources disagree. Both lemmas go on: the tables then keep
+    /// the surface unchanged and leave its lowercase key out.
+    Conflict(String, String),
 }
 
 /// Read the entity table format; the semantics column is mandatory, it tells
@@ -404,6 +407,7 @@ fn for_each_entity(
                 message: "entity rows must contain exactly three columns".to_owned(),
             });
         }
+        let (first, second) = (first.trim(), second.trim());
         if first.is_empty() || second.is_empty() {
             return Err(Error::Paradigm {
                 path: path.to_owned(),
@@ -416,7 +420,7 @@ fn for_each_entity(
         } else {
             (second, first)
         };
-        let semantics = match raw_semantics {
+        let semantics = match raw_semantics.trim() {
             "identity" if form == lemma => EntitySemantics::Identity,
             "identity" => {
                 return Err(Error::Paradigm {
@@ -430,15 +434,18 @@ fn for_each_entity(
                 return Err(Error::Paradigm {
                     path: path.to_owned(),
                     line: line_number,
-                    message: format!("unknown entity semantics {other:?}"),
+                    message: format!(
+                        "unknown entity semantics {other:?}; expected \"identity\" or \"inflection\""
+                    ),
                 });
             }
         };
-        visit(
+        let (form, lemma) = (
             crate::normalization::nfc(form).into_owned(),
             crate::normalization::nfc(lemma).into_owned(),
-            semantics,
         );
+        check_storable(path, line_number, &form, &lemma)?;
+        visit(form, lemma, semantics);
         Ok(())
     })
 }

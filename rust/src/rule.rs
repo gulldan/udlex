@@ -5,13 +5,17 @@
 //! decoded from a single `u64`, the packing the builder writes and
 //! `rules.values` stores, so they are cheap to copy and carry no allocation.
 
-use crate::normalization::Casing;
+use crate::normalization::{Casing, changes_when_lowercased};
+
+#[cfg(kani)]
+mod proofs;
 
 /// The bucket a suffix rule is indexed under; splitting capitals by position
 /// lets each language learn its own convention for proper nouns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaseKey {
-    /// The form starts with a lowercase character.
+    /// Lowercasing leaves the first character as it is: a lowercase letter, a
+    /// digit, a sign or a letter of a script without case.
     Lowercase,
     /// Capitalised and first in its sentence.
     SentenceInitial,
@@ -24,11 +28,12 @@ impl CaseKey {
     #[must_use]
     pub fn of(token: &str, sentence_initial: bool) -> Self {
         match token.chars().next() {
-            Some(first) if first.to_lowercase().ne(std::iter::once(first)) && sentence_initial => {
-                Self::SentenceInitial
-            }
-            Some(first) if first.to_lowercase().ne(std::iter::once(first)) => {
-                Self::MidSentenceCapital
+            Some(first) if changes_when_lowercased(first) => {
+                if sentence_initial {
+                    Self::SentenceInitial
+                } else {
+                    Self::MidSentenceCapital
+                }
             }
             _ => Self::Lowercase,
         }
@@ -45,6 +50,15 @@ impl CaseKey {
     }
 }
 
+/// How many further rules of one suffix a dictionary holds at most.
+pub const MAX_FURTHER_RULES: u8 = 4;
+
+/// The key byte of a further rule of a suffix, likeliest first from `rank` 1;
+/// `rank` 0 is the bucket itself. Readers up to 1.0.1 never ask for the others.
+pub const fn ranked_bucket(bucket: u8, rank: u8) -> u8 {
+    bucket.saturating_add(rank.saturating_mul(3))
+}
+
 /// What to do with the capitalisation of a generated lemma.
 ///
 /// The discriminants are on-disk values and must not be renumbered.
@@ -55,13 +69,14 @@ pub enum CaseAction {
     Keep = 0,
     /// The lemma is lowercase, which is the common case.
     Lower = 1,
-    /// Capitalise the first character only.
+    /// Capitalise the first character that has case and lowercase the rest.
     Title = 2,
     /// Uppercase the whole lemma, for acronyms.
     Upper = 3,
-    /// Not a case action but a marker: the rule did not clear the confidence
-    /// threshold at build time, and the caller must fall back to the surface
-    /// form rather than try a vaguer rule.
+    /// Not a case action but a marker: the caller must fall back to the surface
+    /// form rather than try a vaguer rule. Either the rule did not clear the
+    /// confidence threshold at build time, or words like this one are their own
+    /// lemma.
     Stop = 255,
 }
 
@@ -176,8 +191,9 @@ impl Rule {
 
     /// Applies the rule to a lowercased form.
     ///
-    /// Returns `None` when the rule is a stop marker or would produce an empty
-    /// string; in both cases the caller keeps the surface form.
+    /// Returns `None` when the rule is a stop marker, cuts more characters than
+    /// the form has or would produce an empty string; the caller then keeps the
+    /// surface form.
     #[must_use]
     pub fn apply(&self, lowered: &str, suffix: &str) -> Option<String> {
         self.apply_with(lowered, suffix, Casing::Root)

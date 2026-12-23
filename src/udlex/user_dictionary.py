@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from udlex._udlex import (
+    _user_dictionary_code as native_code,
+)
+from udlex._udlex import (
     _user_dictionary_entries as native_entries,
 )
 from udlex._udlex import (
@@ -99,7 +102,7 @@ class UserDictionary:
     def __init__(self, bundle: Pathish, iso639_3: str) -> None:
         """Select one independent root and ISO language without writing it."""
         self.bundle = Path(os.fspath(bundle))
-        self.iso639_3 = iso639_3
+        self.iso639_3 = native_code(os.fspath(self.bundle), iso639_3)
 
     def init(
         self,

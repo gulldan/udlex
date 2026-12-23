@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import io
 import os
+import sys
 from pathlib import Path
 
-from udlex import BUNDLE_VARIABLE, DEFAULT_BUNDLE
+from udlex import BUNDLE_VARIABLE, DEFAULT_BUNDLE, USER_BUNDLE_VARIABLE, __version__
 from udlex import bundle_path as resolved_bundle_path
 from udlex import bundle_paths as installed_bundle_paths
 from udlex._cli_commands import (
@@ -99,12 +101,16 @@ def _add_user_dictionary_commands(commands: argparse._SubParsersAction) -> None:
 def _parser() -> argparse.ArgumentParser:
     """Construct the complete command parser with focused handler callbacks."""
     parser = argparse.ArgumentParser(prog="udlex", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"udlex {__version__}")
     try:
         default_bundle = resolved_bundle_path()
     except ValueError:
         # A namespace spanning several roots is resolved per command after parsing.
         default_bundle = None
-    default_description = default_bundle or "installed namespace by language"
+    # argparse expands "%" in help, and since Python 3.14 refuses a stray one.
+    default_description = str(
+        default_bundle or "installed namespace by language"
+    ).replace("%", "%%")
     parser.add_argument(
         "--bundle",
         type=Path,
@@ -114,13 +120,10 @@ def _parser() -> argparse.ArgumentParser:
             f"{BUNDLE_VARIABLE})"
         ),
     )
-    configured_user_bundle = os.environ.get("UDLEX_USER_BUNDLE")
     parser.add_argument(
         "--user-bundle",
         type=Path,
-        default=(
-            None if configured_user_bundle is None else Path(configured_user_bundle)
-        ),
+        default=os.environ.get(USER_BUNDLE_VARIABLE) or None,
         help=(
             "independent manual-override bundle (default: UDLEX_USER_BUNDLE; "
             "never stored in --bundle)"
@@ -139,12 +142,12 @@ def _parser() -> argparse.ArgumentParser:
     languages.set_defaults(handler=_languages)
 
     lemma = commands.add_parser("lemma", help="lemmatise words")
-    lemma.add_argument("language", help="ISO 639-3 code, treebank name, or path")
+    lemma.add_argument("language", help="ISO 639-3 code, lexicon name, or path")
     lemma.add_argument(
         "words",
         nargs="*",
-        help="tokens; omit to read from stdin. Put options before the language "
-        "or after the tokens, not between them",
+        help="tokens; omit to read UTF-8 lines from stdin. Put options before the "
+        "language or after the tokens, not between them",
     )
     lemma.add_argument(
         "--lookup-only",
@@ -237,15 +240,39 @@ def _resolve_default_bundle(args: argparse.Namespace) -> None:
         raise ValueError(message) from None
 
 
+def _use_utf8() -> None:
+    """Read and write UTF-8 in every locale, as Python itself does since 3.15.
+
+    Otherwise a pipe or a file on Windows gets the ANSI code page. A set
+    PYTHONIOENCODING still wins.
+    """
+    if os.environ.get("PYTHONIOENCODING"):
+        return
+    if isinstance(sys.stdin, io.TextIOWrapper):
+        # "-sig" drops the byte order mark that Windows editors put before the text.
+        sys.stdin.reconfigure(encoding="utf-8-sig")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments, dispatch one command, and present expected errors."""
+    _use_utf8()
     args = _parser().parse_args(argv)
     try:
         _resolve_default_bundle(args)
-        return args.handler(args)
+        code = args.handler(args)
+        print(end="", flush=True)
+    except BrokenPipeError:
+        # A reader such as `head` took what it wanted. Let the flush at exit succeed.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+    except KeyboardInterrupt:
+        return 130  # as a shell reports Ctrl-C
     except (OSError, TypeError, ValueError) as error:
         message = f"udlex: {error}"
         raise SystemExit(message) from None
+    return code
 
 
 if __name__ == "__main__":

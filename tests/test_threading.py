@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gc
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
@@ -57,3 +59,31 @@ def test_rich_batches_answer_every_thread_identically(
         results = list(pool.map(lambda _index: answer(), range(16)))
 
     assert all(result == expected for result in results)
+
+
+def test_a_finalizer_may_ask_the_lexicon_during_a_batch(
+    shared_lexicon: udlex.Lexicon,
+) -> None:
+    class Cycle:
+        def __init__(self) -> None:
+            self.itself = self
+
+        def __del__(self) -> None:
+            shared_lexicon.lemma("котами")
+
+    def batches() -> None:
+        for _ in range(200):
+            Cycle()
+            shared_lexicon.lemmatize_many([["котами"]] * 50)
+            shared_lexicon.lemmatize_many([["котами"]] * 50, info=True)
+
+    # Python 3.11 collects garbage while a call makes its lists.
+    worker = threading.Thread(target=batches, daemon=True)
+    thresholds = gc.get_threshold()
+    gc.set_threshold(10)
+    try:
+        worker.start()
+        worker.join(timeout=60)
+    finally:
+        gc.set_threshold(*thresholds)
+    assert not worker.is_alive()

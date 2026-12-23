@@ -4,12 +4,20 @@ use std::cmp::Reverse;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::normalization::{Casing, into_nfc, nfc};
-use crate::rule::{CaseAction, CaseKey};
+use crate::rule::{CaseAction, CaseKey, MAX_FURTHER_RULES, Rule, ranked_bucket};
 
+use super::writing::validate_key;
 use super::{MAX_SUFFIX_LENGTH, Pair, Tables, Trained};
 
-/// Observations a suffix bucket needs before its majority rule is trusted.
-const MIN_RULE_SUPPORT: u64 = 4;
+/// Own observations that weigh as much as what a suffix inherits from the next
+/// shorter one. Picked on one half of 105 treebanks and confirmed on the other;
+/// 3 to 8 do about equally well.
+const INHERITED_WEIGHT: f64 = 5.0;
+
+/// A rule that leads to a known lemma beats one that does not and is up to this
+/// many times likelier. Picked and confirmed like the weight; 6 to 16 do about
+/// equally well.
+const KNOWN_LEMMA_ODDS: f64 = 8.0;
 
 /// The identity of a rule, without its confidence — what the vote is over.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -33,10 +41,17 @@ impl Shape {
             .zip(lowered_lemma.chars())
             .take_while(|(a, b)| a == b)
             .count();
+        // A word that is its own lemma teaches copying: lowercased first and
+        // title-cased after, `RTL` would come back as `Rtl`, `iOS` as `ios`.
+        let case = if form == lemma {
+            CaseAction::Stop
+        } else {
+            case_of(lemma, casing)
+        };
         Self {
             cut: lowered_form.chars().count().saturating_sub(shared),
             add: lowered_lemma.chars().skip(shared).collect(),
-            case: case_of(lemma, casing),
+            case,
         }
     }
 }
@@ -92,21 +107,33 @@ where
     counts.into_iter().min_by_key(|(_, count)| Reverse(*count))
 }
 
-/// Adds format-bounded suffix observations, shortest first.
+/// Adds format-bounded suffix observations, shortest first from the empty one.
 fn observe_suffixes(
-    buckets: &mut IndexMap<String, IndexMap<Shape, u64>>,
+    suffixes: &mut IndexMap<String, IndexMap<Shape, u64>>,
     lowered: &str,
     bucket: char,
     shape: &Shape,
 ) {
-    for (start, _) in lowered.char_indices().rev().take(MAX_SUFFIX_LENGTH) {
+    // An ending never seen before says nothing about the letters, so the empty
+    // suffix votes on the capitals alone.
+    let bare = Shape {
+        cut: 0,
+        add: String::new(),
+        case: shape.case,
+    };
+    let endings = lowered
+        .char_indices()
+        .rev()
+        .take(MAX_SUFFIX_LENGTH)
+        .map(|(start, _)| (start, shape));
+    for (start, shape) in std::iter::once((lowered.len(), &bare)).chain(endings) {
         let Some(suffix) = lowered.get(start..) else {
             continue;
         };
         let mut key = String::with_capacity(suffix.len().saturating_add(1));
         key.push(bucket);
         key.push_str(suffix);
-        let bucket_count = buckets
+        let count = suffixes
             .entry(key)
             .or_default()
             .entry(shape.clone())
@@ -114,8 +141,110 @@ fn observe_suffixes(
         // Rule support counts distinct observed `(form, lemma, position)`
         // pairs. Repeating one corpus token strengthens its exact/lower vote,
         // but must not make a one-example suffix pattern look productive.
-        *bucket_count = bucket_count.saturating_add(1);
+        *count = count.saturating_add(1);
     }
+}
+
+/// The same suffix under the bucket of its `rank`-th further rule.
+pub(super) fn further_key(key: &str, rank: u8) -> Option<String> {
+    let mut characters = key.chars();
+    let bucket = u8::try_from(characters.next()?).ok()?;
+    Some(
+        std::iter::once(char::from(ranked_bucket(bucket, rank)))
+            .chain(characters)
+            .collect(),
+    )
+}
+
+/// The same bucket with the suffix one character shorter, down to the empty one.
+pub(super) fn shorter_suffix(key: &str) -> Option<String> {
+    let mut characters = key.chars();
+    let bucket = characters.next()?;
+    characters.next()?;
+    Some(std::iter::once(bucket).chain(characters).collect())
+}
+
+/// The likeliest shape and all that a known lemma can lift above it; `shares`
+/// come sorted.
+fn contenders(shares: &IndexMap<Shape, f64>) -> impl Iterator<Item = (&Shape, f64)> {
+    let best = shares.values().next().copied().unwrap_or_default();
+    shares
+        .iter()
+        .map(|(shape, share)| (shape, *share))
+        .take_while(move |(_, share)| share * KNOWN_LEMMA_ODDS >= best)
+}
+
+/// Learns one rule per suffix, smoothed by the next shorter one:
+/// `P(rule | suffix) = (votes + w * P(rule | shorter)) / (total + w)`.
+///
+/// So a rare suffix answers mostly as its shorter neighbour does, and a frequent
+/// one as its own votes say. Shorter suffixes are observed first, so one pass in
+/// insertion order meets every neighbour before it is needed.
+fn smoothed_rules(
+    suffixes: IndexMap<String, IndexMap<Shape, u64>>,
+    from_table: bool,
+) -> IndexMap<String, Trained> {
+    let mut learned: IndexMap<String, IndexMap<Shape, f64>> =
+        IndexMap::with_capacity(suffixes.len());
+    for (key, votes) in suffixes {
+        let inherited = shorter_suffix(&key).and_then(|shorter| learned.get(&shorter));
+        let weight = inherited.map_or(0.0, |_| INHERITED_WEIGHT);
+        let total = votes.values().sum::<u64>() as f64 + weight;
+        let mut shares: IndexMap<Shape, f64> = votes
+            .into_iter()
+            .map(|(shape, count)| (shape, count as f64))
+            .collect();
+        // Among the shapes unseen here only the neighbour's contenders matter.
+        for (shape, _) in inherited.into_iter().flat_map(contenders) {
+            shares.entry(shape.clone()).or_insert(0.0);
+        }
+        for (shape, share) in &mut shares {
+            let passed = inherited.and_then(|above| above.get(shape)).unwrap_or(&0.0);
+            *share = weight.mul_add(*passed, *share) / total;
+        }
+        // Likeliest first; ties stay in order of insertion.
+        shares.sort_by(|_, left, _, right| right.total_cmp(left));
+        learned.insert(key, shares);
+    }
+    let copying = Shape {
+        cut: 0,
+        add: String::new(),
+        case: CaseAction::Stop,
+    };
+    let mut rules = IndexMap::with_capacity(learned.len());
+    for (key, shares) in learned {
+        let mut near = contenders(&shares);
+        // No lookup asks for the empty suffix.
+        let Some((mut first, share)) = near.next().filter(|_| key.len() > 1) else {
+            continue;
+        };
+        // A word table says nothing about the words it leaves out: they stay as they
+        // are unless a further rule leads to a known lemma.
+        if from_table {
+            first = &copying;
+            near = contenders(&shares);
+        }
+        // The word itself is no known lemma, or a table would have answered.
+        let further = near.map(|(shape, _)| shape).filter(|shape| {
+            shape.cut > 0
+                || !shape.add.is_empty()
+                || !matches!(shape.case, CaseAction::Stop | CaseAction::Lower)
+        });
+        for (rank, shape) in (0..=MAX_FURTHER_RULES).zip(std::iter::once(first).chain(further)) {
+            if let Some(key) = further_key(&key, rank) {
+                rules.insert(
+                    key,
+                    Trained {
+                        cut: shape.cut,
+                        add: shape.add.clone(),
+                        case: shape.case,
+                        confidence: super::evaluation::round3(share),
+                    },
+                );
+            }
+        }
+    }
+    rules
 }
 
 /// A source-local ambiguity reducer; resolving each source before the merge
@@ -317,7 +446,7 @@ pub fn build_for_language_with_entities(
     iso639_3: &str,
 ) -> Tables {
     let casing = Casing::for_language(iso639_3);
-    let mut tables = corpus_tables(training, casing);
+    let mut tables = corpus_tables(training, casing, false);
     let external = external
         .into_iter()
         .map(|(form, lemma)| (into_nfc(form), into_nfc(lemma)));
@@ -330,15 +459,17 @@ pub fn build_for_language_with_entities(
 }
 
 /// Learns tables from external pairs already reduced to one lemma per form.
+/// `from_table` says that the training signal is a word table, not text.
 #[must_use]
 pub fn build_for_language_with_resolved_external(
     training: &[Pair],
     mut external: IndexMap<String, String>,
     entities: Vec<(String, String)>,
     iso639_3: &str,
+    from_table: bool,
 ) -> Tables {
     let casing = Casing::for_language(iso639_3);
-    let mut tables = corpus_tables(training, casing);
+    let mut tables = corpus_tables(training, casing, from_table);
     let entities = entities
         .into_iter()
         .map(|(form, lemma)| (into_nfc(form), into_nfc(lemma)));
@@ -351,7 +482,7 @@ pub fn build_for_language_with_resolved_external(
 /// Relearn corpus-owned tables while moving resolved auxiliary tables forward;
 /// external forms the larger corpus now covers are dropped.
 #[must_use]
-pub fn refit_for_language(training: &[Pair], calibration: Tables) -> Tables {
+pub fn refit_for_language(training: &[Pair], calibration: Tables, from_table: bool) -> Tables {
     let Tables {
         casing,
         exact,
@@ -363,7 +494,7 @@ pub fn refit_for_language(training: &[Pair], calibration: Tables) -> Tables {
     } = calibration;
     // Release calibration corpus maps before allocating their replacements.
     drop((exact, lower, rules));
-    let mut tables = corpus_tables(training, casing);
+    let mut tables = corpus_tables(training, casing, from_table);
     external.retain(|form, _| !corpus_answers(form, &tables.exact, &tables.lower, casing));
     tables.external = external;
     tables.entities = entities;
@@ -378,10 +509,17 @@ pub fn refit_for_language_with_entities(
     training: &[Pair],
     calibration: Tables,
     additional_entities: Vec<(String, String)>,
+    from_table: bool,
 ) -> Tables {
-    let mut tables = refit_for_language(training, calibration);
+    let mut tables = refit_for_language(training, calibration, from_table);
     let entities = std::mem::take(&mut tables.entities);
-    tables.entities_lower = IndexMap::new();
+    // A name with several lemmas keeps itself in the exact table, which looks
+    // like agreement there; only its missing lowercase key tells the truth.
+    let conflicts: IndexSet<String> = entities
+        .keys()
+        .map(|form| tables.casing.lowercase(form).into_owned())
+        .filter(|key| !tables.entities_lower.contains_key(key))
+        .collect();
     let entities = entities.into_iter().chain(
         additional_entities
             .into_iter()
@@ -389,10 +527,13 @@ pub fn refit_for_language_with_entities(
     );
     (tables.entities, tables.entities_lower) = entity_tables(entities, tables.casing);
     tables
+        .entities_lower
+        .retain(|key, _| !conflicts.contains(key));
+    tables
 }
 
 /// Learns only the tables whose contents depend on corpus observations.
-fn corpus_tables(training: &[Pair], casing: Casing) -> Tables {
+fn corpus_tables(training: &[Pair], casing: Casing, from_table: bool) -> Tables {
     // Builder inputs are already NFC; only copy for a decomposed caller.
     let normalized;
     let training = if training.iter().any(|pair| {
@@ -418,7 +559,7 @@ fn corpus_tables(training: &[Pair], casing: Casing) -> Tables {
 
     let mut exact: IndexMap<&str, IndexMap<&str, u64>> = IndexMap::new();
     let mut lower: IndexMap<String, IndexMap<&str, u64>> = IndexMap::new();
-    let mut buckets: IndexMap<String, IndexMap<Shape, u64>> = IndexMap::new();
+    let mut suffixes: IndexMap<String, IndexMap<Shape, u64>> = IndexMap::new();
 
     for (pair, count) in &observed {
         let exact_count = exact
@@ -430,9 +571,10 @@ fn corpus_tables(training: &[Pair], casing: Casing) -> Tables {
         let lowered = casing.lowercase(&pair.form).into_owned();
         let bucket = CaseKey::of(&pair.form, pair.sentence_initial).byte() as char;
         let shape = Shape::between(&pair.form, &pair.lemma, casing);
-        // Mixed casing (`Keep`) cannot generalise into a rule.
-        if shape.case != CaseAction::Keep {
-            observe_suffixes(&mut buckets, &lowered, bucket, &shape);
+        // Mixed casing (`Keep`) cannot generalise into a rule, and a cut that
+        // does not fit its byte cannot be stored as one.
+        if shape.case != CaseAction::Keep && Rule::pack(shape.cut, shape.case, 0).is_some() {
+            observe_suffixes(&mut suffixes, &lowered, bucket, &shape);
         }
 
         let lower_count = lower
@@ -454,6 +596,12 @@ fn corpus_tables(training: &[Pair], casing: Casing) -> Tables {
             exact_table.insert(form.to_owned(), lemma.to_owned());
         }
     }
+    // A lemma is also a form of itself, whether or not the text used it as one.
+    for Pair { lemma, .. } in training {
+        if !exact_table.contains_key(lemma) && validate_key(lemma).is_ok() {
+            exact_table.insert(lemma.clone(), lemma.clone());
+        }
+    }
 
     let mut lower_table = IndexMap::new();
     for (form, candidates) in lower {
@@ -465,25 +613,6 @@ fn corpus_tables(training: &[Pair], casing: Casing) -> Tables {
         }
     }
 
-    let mut rule_table = IndexMap::new();
-    for (key, candidates) in buckets {
-        let total: u64 = candidates.values().sum();
-        if total < MIN_RULE_SUPPORT {
-            continue;
-        }
-        if let Some((shape, hits)) = into_most_common(candidates) {
-            rule_table.insert(
-                key,
-                Trained {
-                    cut: shape.cut,
-                    add: shape.add,
-                    case: shape.case,
-                    confidence: super::evaluation::round3(hits as f64 / total as f64),
-                },
-            );
-        }
-    }
-
     Tables {
         casing,
         exact: exact_table,
@@ -491,6 +620,6 @@ fn corpus_tables(training: &[Pair], casing: Casing) -> Tables {
         external: IndexMap::new(),
         entities: IndexMap::new(),
         entities_lower: IndexMap::new(),
-        rules: rule_table,
+        rules: smoothed_rules(suffixes, from_table),
     }
 }

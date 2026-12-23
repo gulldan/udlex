@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use pyo3::prelude::*;
 
 use crate::lexicon;
@@ -152,7 +154,7 @@ pub(super) fn compile_bundle(py: Python<'_>, path: &str) -> PyResult<Compiled> {
     })
 }
 
-/// Atomically republishes a compiled bundle without builder sources.
+/// Republishes a compiled lexicon without builder sources and deletes them.
 #[pyfunction]
 pub(super) fn prune_bundle(py: Python<'_>, path: &str) -> PyResult<bool> {
     py.detach(|| crate::lexicon::prune(path))
@@ -163,10 +165,16 @@ pub(super) fn prune_bundle(py: Python<'_>, path: &str) -> PyResult<bool> {
 ///
 /// Args:
 ///     `bundle`: A bundle directory.
+///     `own`: Read only this code when a wheel of its own is installed.
 #[pyfunction]
-pub(super) fn languages(py: Python<'_>, bundle: &str) -> PyResult<Vec<Language>> {
+#[pyo3(signature = (bundle, own = None))]
+pub(super) fn languages(
+    py: Python<'_>,
+    bundle: &str,
+    own: Option<&str>,
+) -> PyResult<Vec<Language>> {
     Ok(py
-        .detach(|| crate::lexicon::languages(bundle))
+        .detach(|| crate::lexicon::languages_for(Path::new(bundle), own))
         .map_err(|error| to_py(&error))?
         .into_iter()
         .map(|inner| Language { inner })

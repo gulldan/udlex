@@ -217,8 +217,12 @@ fn read_manifest(manifest_path: &Path) -> Result<Vec<DeclaredLexicon>> {
 /// Reads the one authoritative declaration set for a bundle directory.
 ///
 /// Either one root `manifest.json` or one `.manifests/udlex_dict_<iso>.json`
-/// per dictionary wheel, never both.
-fn read_declarations(directory: &Path) -> Result<Option<Vec<DeclaredLexicon>>> {
+/// per dictionary wheel, never both. A `language` with a wheel of its own is
+/// read alone: another wheel may be half installed.
+fn read_declarations(
+    directory: &Path,
+    language: Option<&str>,
+) -> Result<Option<Vec<DeclaredLexicon>>> {
     let manifest_path = directory.join("manifest.json");
     let wheel_directory = directory.join(WHEEL_MANIFESTS);
     let has_manifest = manifest_exists(&manifest_path)?;
@@ -235,21 +239,27 @@ fn read_declarations(directory: &Path) -> Result<Option<Vec<DeclaredLexicon>>> {
     if !has_wheel_manifests {
         return Ok(None);
     }
-    let paths = wheel_manifest_paths(&wheel_directory)?;
+    let mut paths = wheel_manifest_paths(&wheel_directory)?;
+    if let Some(language) = language {
+        let own = format!("{WHEEL_MANIFEST_PREFIX}{language}.json");
+        if let Some(index) = paths.iter().position(|(name, _)| *name == own) {
+            paths = vec![paths.swap_remove(index)];
+        }
+    }
     read_wheel_declarations(&wheel_directory, paths).map(Some)
 }
 
 /// Lists the manifest files a wheel container declares, in filename order;
-/// any unexpected entry is refused.
+/// any unexpected entry is refused, except for the hidden ones macOS adds.
 fn wheel_manifest_paths(wheel_directory: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let metadata = std::fs::symlink_metadata(wheel_directory).map_err(|source| Error::Io {
+    let metadata = std::fs::metadata(wheel_directory).map_err(|source| Error::Io {
         path: wheel_directory.to_owned(),
         source,
     })?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if !metadata.is_dir() {
         return Err(Error::Invalid {
             path: wheel_directory.to_owned(),
-            message: "wheel manifest container must be a real directory".to_owned(),
+            message: "wheel manifest container must be a directory".to_owned(),
         });
     }
     let entries = std::fs::read_dir(wheel_directory).map_err(|source| Error::Io {
@@ -263,18 +273,16 @@ fn wheel_manifest_paths(wheel_directory: &Path) -> Result<Vec<(String, PathBuf)>
             source,
         })?;
         let path = entry.path();
-        let file_type = entry.file_type().map_err(|source| Error::Io {
-            path: path.clone(),
-            source,
-        })?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             return Err(Error::Invalid {
                 path,
                 message: "wheel manifest filename must be UTF-8".to_owned(),
             });
         };
-        if !file_type.is_file()
-            || !name.starts_with(WHEEL_MANIFEST_PREFIX)
+        if name.starts_with('.') {
+            continue;
+        }
+        if !name.starts_with(WHEEL_MANIFEST_PREFIX)
             || path.extension().is_none_or(|extension| extension != "json")
         {
             return Err(Error::Invalid {
@@ -374,12 +382,19 @@ fn manifest_exists(path: &Path) -> Result<bool> {
     }
 }
 
+/// Whether a manifest binds the lexicons of a bundle to their generations.
+#[cfg(feature = "train")]
+pub fn is_manifested(bundle: &Path) -> Result<bool> {
+    Ok(manifest_exists(&bundle.join("manifest.json"))?
+        || manifest_exists(&bundle.join(WHEEL_MANIFESTS))?)
+}
+
 /// Reads the metadata of every lexicon in a bundle, ordered by language code.
 ///
 /// A manifest-backed bundle fails closed; an unmanifested directory is
 /// scanned best-effort.
-fn scan(directory: &Path) -> Result<Vec<(Meta, PathBuf)>> {
-    if let Some(declarations) = read_declarations(directory)? {
+fn scan(directory: &Path, language: Option<&str>) -> Result<Vec<(Meta, PathBuf)>> {
+    if let Some(declarations) = read_declarations(directory, language)? {
         return scan_declarations(directory, declarations);
     }
     let entries = std::fs::read_dir(directory).map_err(|source| Error::Io {
@@ -422,7 +437,12 @@ fn scan(directory: &Path) -> Result<Vec<(Meta, PathBuf)>> {
 /// Returns an error when the bundle directory cannot be listed, or when a
 /// manifest-declared lexicon is missing, malformed, or inconsistent.
 pub fn languages(directory: impl AsRef<Path>) -> Result<Vec<Language>> {
-    Ok(scan(directory.as_ref())?
+    languages_for(directory.as_ref(), None)
+}
+
+/// [`languages`], or only `language` when a wheel of its own is installed.
+pub fn languages_for(directory: &Path, language: Option<&str>) -> Result<Vec<Language>> {
+    Ok(scan(directory, language)?
         .into_iter()
         .map(|(meta, path)| {
             let lexicon = path
@@ -440,7 +460,7 @@ pub fn languages(directory: impl AsRef<Path>) -> Result<Vec<Language>> {
 /// Returns an error when the directory cannot be listed, or when a
 /// manifest-declared lexicon is missing, malformed, or inconsistent.
 pub fn catalog(directory: impl AsRef<Path>) -> Result<Vec<(String, PathBuf)>> {
-    Ok(scan(directory.as_ref())?
+    Ok(scan(directory.as_ref(), None)?
         .into_iter()
         .map(|(meta, path)| (meta.iso639_3, path))
         .collect())
@@ -448,7 +468,7 @@ pub fn catalog(directory: impl AsRef<Path>) -> Result<Vec<(String, PathBuf)>> {
 
 /// Opens the lexicon a bundle holds for one language.
 ///
-/// `language` may be an ISO 639-3 code (`rus`) or a treebank name (`ru_taiga`).
+/// `language` may be an ISO 639-3 code (`rus`) or the name of a lexicon you built.
 /// In a manifest-backed V1 bundle both forms must name a declared row; stale
 /// directories beside the manifest are never treated as installed languages.
 ///
@@ -468,7 +488,7 @@ pub fn load(bundle: impl AsRef<Path>, language: &str) -> Result<Lexicon> {
             message: format!("language {language:?} must be one normal path component"),
         });
     }
-    if let Some(declarations) = read_declarations(bundle)? {
+    if let Some(declarations) = read_declarations(bundle, Some(language))? {
         return declarations
             .into_iter()
             .find(|declaration| declaration.iso639_3 == language || declaration.config == language)

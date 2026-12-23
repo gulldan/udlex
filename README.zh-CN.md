@@ -3,9 +3,9 @@
 [English](README.md) · [Русский](README.ru.md) · **简体中文**
 
 udlex 是一个基于词典的词形还原工具。它在由 Universal Dependencies 树库和开放词典
-学习得到的编译表中查找每个词，并用后缀规则猜测未登录词。核心用 Rust 编写；本包
-提供 Python 绑定和命令行，同一核心也可以编译成 C 库。它不使用神经网络：不需要
-GPU，结果是确定的。
+学习得到的编译表中查找每个词；多数词典包还会用后缀规则猜测未登录词。核心用 Rust
+编写；本包提供 Python 绑定和命令行，同一核心也可以编译成 C 库。它不使用神经网络：
+不需要 GPU，结果是确定的。
 
 ## 安装
 
@@ -17,9 +17,9 @@ uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v
 uv run udlex lemma eng mice were running
 ```
 
-需要 Python 3.11 或更高版本。已为 Linux（x86_64、aarch64）、macOS（arm64、
-x86_64）和 Windows（x86_64）构建 wheel；在其他平台上 uv 会从源码构建，需要 Rust
-工具链。
+需要 Python 3.11 或更高版本。已为 glibc 2.28 或更高版本的 Linux（x86_64、
+aarch64）、macOS（arm64、x86_64）和 Windows（x86_64）构建 wheel。在其他平台（包括
+较旧的 Linux 和 Alpine）上 uv 会从源码构建，需要 Rust 1.89 或更高版本。
 
 引擎发布在 PyPI 上，词典不在。每种语言是
 [v1.0.0 发布版](https://github.com/gulldan/udlex/releases/tag/v1.0.0)中的一个独立
@@ -62,7 +62,7 @@ from pathlib import Path
 import udlex
 
 bundle = Path("example-bundle")
-bundle.mkdir()
+bundle.mkdir(exist_ok=True)
 words = bundle / "lemmas.tsv"
 words.write_text("cats\tcat\nmice\tmouse\n", encoding="utf-8")
 
@@ -109,7 +109,7 @@ v1.0.0 发布版包含 224 种语言的词典，每种语言一个包。[语言�
 | 语言数 | 评测方式 | udlex，宏平均 % | 原样复制，% |
 | --- | --- | ---: | ---: |
 | 103 | 官方测试集 | 89.85 | 58.41 |
-| 109 | 二折估计（没有训练集） | 73.87 | 57.54 |
+| 109 | 二折估计（没有独立的测试集） | 73.87 | 57.54 |
 | 12 | 没有标准词元：未测量 | — | — |
 
 与其他词形还原工具在相同测试词上的比较（来自
@@ -137,42 +137,52 @@ Stanza 和 UDPipe 2 比 udlex 高约 1 到 1.5 个百分点：它们是能看到
 
 所有系统都在同一台机器（AMD Ryzen 9 7950X，16 核，RTX 4090）上，用各系统支持的
 全部语言的 UD 2.19 已分词测试句测速。速度是各语言的中位数。“udlex 快多少倍”是
-在该系统测过的语言上，udlex Rust 核心单核速度与其之比的几何平均。“并行”取 16 进程
-与 16 线程中较好者，神经系统为一块 GPU。“峰值内存”是单核测速进程的常驻内存，包含
-测试文本：先是该系统的中位数，再是 udlex 在相同语言上的中位数。
+在该系统测过的语言上，从 Rust 和从 Python 调用的 udlex 单核速度与其之比的几何
+平均。“并行”取 16 进程与 16 线程中较好者，神经系统为一块 GPU。“内存”是单核进程
+载入模型和测试文本后的常驻内存：先是该系统的中位数，再是从 Rust 和从 Python 调用
+的 udlex 在相同语言上的中位数。
 
-| 系统 | 语言数 | 单核 词/秒 | udlex 快多少倍 | 并行 词/秒 | 峰值内存，MB |
+| 系统 | 语言数 | 单核 词/秒 | udlex 快多少倍（Rust / Python） | 并行 词/秒 | 内存，MB（该系统 / Rust / Python） |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **udlex, Rust** | 169 | 54.4M | — | 759M | 147 |
-| **udlex, Python** | 169 | 18.0M | — | 142M | 1,172 |
-| simplemma | 37 | 6.6M | 5.4 | 57.8M | 324 / 110 |
-| LemmaGen3 | 17 | 3.5M | 9.5 | 32.5M | 1,445 / 118 |
-| CoreNLP | 1 | 27k | 1,965 | 336k | 1,600 / 111 |
-| spaCy sm | 20 | 27k | 1,422 | 218k | 773 / 114 |
-| spaCy lg | 20 | 25k | 1,568 | 165k | 1,546 / 114 |
-| UDPipe 1 | 50 | 15k | 2,177 | 151k | 153 / 99 |
-| Stanza | 90 | 4.5k | 8,160 | 16k (GPU) | 1,240 / 99 |
-| spaCy trf | 8 | 278 | 143,271 | 20k (GPU) | 2,840 / 111 |
-| Trankit | 53 | 74 | 433,457 | 3.9k (GPU) | 4,665 / 94 |
+| **udlex, Rust** | 169 | 54.4M | — | 759M | 6 |
+| **udlex, Python** | 169 | 18.0M | — | 142M | 29 |
+| simplemma | 37 | 6.6M | 5.4 / 2.2 | 57.8M | 81 / 32 / 55 |
+| LemmaGen3 | 17 | 3.5M | 9.5 / 3.9 | 32.5M | 35 / 59 / 82 |
+| CoreNLP | 1 | 27k | 1,965 / 696 | 336k | 251 / 25 / 47 |
+| spaCy sm | 20 | 27k | 1,422 / 586 | 218k | 699 / 41 / 64 |
+| spaCy lg | 20 | 25k | 1,568 / 646 | 165k | 1,516 / 41 / 64 |
+| UDPipe 1 | 50 | 15k | 2,177 / 910 | 151k | 125 / 26 / 49 |
+| Stanza | 90 | 4.5k | 8,160 / 3,447 | 16k (GPU) | 1,016 / 10 / 34 |
+| spaCy trf | 8 | 278 | 143,271 / 55,319 | 20k (GPU) | 1,239 / 41 / 64 |
+| Trankit | 53 | 74 | 433,457 / 186,480 | 3.9k (GPU) | 2,938 / 27 / 50 |
 
-单核下 udlex 因语言不同每秒处理 620 万到 8.58 亿词。最快的其他系统 simplemma
-只在格鲁吉亚语上更快，快 1%。Python 绑定在 16 线程上提速 1.46 倍，在 16 进程上提速
-8.9 倍；其内存包含测试文本的 Python 词列表。UDPipe 2 未测速。数字取决于 CPU
-和词分布。数值取自 [`numbers.tex`](benchmarks/generated/numbers.tex)，原始
-记录见 [`benchmarks/evidence/speed`](benchmarks/evidence/speed)。
+从 Rust 调用时，udlex 单核每秒处理 620 万到 1.2 亿词，因语言而异。169 个测速的
+词典包中有 16 个只复制输入：它们最高达 8.58 亿词，去掉它们后中位数为 4590 万。
+最快的其他系统 simplemma 只在格鲁吉亚语上更快：比从 Rust 调用的 udlex 快 1%，比从
+Python 调用的快 30%。Python 绑定在 16 线程上提速 1.46 倍，在 16 进程上提速 8.9 倍。
+UDPipe 2 未测速。数字取决于 CPU 和词分布。数值取自
+[`numbers.tex`](benchmarks/generated/numbers.tex)，原始记录见
+[`benchmarks/evidence/speed`](benchmarks/evidence/speed)。
 
 ## 局限
 
 - **输入是词，输出是词元。** 没有分词器、分句器或词性标注器，请先切分文本。
-- **不看上下文。** 每个词只得到一个词元，与句子无关。有多个可能词元的词形（如英语
+- **默认不看上下文。** 每个词只得到一个词元，与句子无关。有多个可能词元的词形（如英语
   *saw*：*see* 或 *saw*）总是得到同一个。这是与 Stanza 和 UDPipe 2 差距的主要来源。
-  `lemmatize` 的 `upos=` 和 `context=` 参数只对带上下文键构建的词典起作用，而
-  1.0.0 的包构建时没有上下文键。
-- **未登录词** 用从树库学到的后缀规则猜测，对词典从未见过的词不如神经网络。
-  传入 `use_rules=False`（命令行为 `--lookup-only`）可让这类词原样返回。
+  `lemmatize` 传入 `context=True` 时按前后词、传入 `upos=` 时按给定词性，
+  为其中一部分词形选择词元。
+- **未登录词** 用从树库学到的后缀规则猜测，前提是该包带有规则：此时
+  `udlex languages` 显示的模式为 `full` 或 `rules`。224 个包中有 90 个没有规则（包括
+  英语、德语、法语、西班牙语和俄语），会原样返回未登录词。猜测不如神经网络；传入
+  `use_rules=False`（命令行为 `--lookup-only`）可关闭猜测。
 - **准确率因语言而异**，从接近 100 % 到不足 50 %；使用前请查看
-  [语言表](docs/languages.md)。109 种没有训练集的语言的准确率是小树库上的二折
-  估计，另有 12 种语言完全没有标准词元。
+  [语言表](docs/languages.md)。109 种没有独立测试集的语言的准确率是二折估计，
+  多数基于小树库，另有 12 种语言完全没有标准词元。表中标为 2-fold‡ 的 13 个包会原样
+  返回每个词：其准确率即 *Copy* 一栏。
+- **少数词典很大。** 多数下载文件小于 0.2 MB，但芬兰语为 372 MB，在磁盘上占
+  954 MB；俄语占 342 MB，斯洛文尼亚语占 288 MB，波兰语占 181 MB。打开词典时会读取
+  全部内容。这部分内存是文件缓存：多个进程共享它，内存不足时系统会收回缓存，查找
+  随之变慢。语言表列出每个下载文件的大小。
 - **部分数字带有探索性。** 对没有官方开发集的语言，开发集的替代方案是在第一次
   测试评估之后才引入的。
 - **没有语言模型标注的词元。** 发布的词典不包含由语言模型标注的词元；每个包在
@@ -182,9 +192,14 @@ Stanza 和 UDPipe 2 比 udlex 高约 1 到 1.5 个百分点：它们是能看到
 
 ## 其他接口
 
+- **Rust**：运行 `cargo add udlex-rs`，用
+  `let lexicon = udlex_rs::load("bundle", "eng")?;` 打开解压后的
+  `-bundle.tar.gz`，再调用 `lexicon.lemma("mice", false)`；见
+  [docs.rs](https://docs.rs/udlex-rs)。
 - **C 库**：`cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`
   构建 `libudlex_capi`，头文件为 [`rust/capi/include/udlex.h`](rust/capi/include/udlex.h)；
-  见 [C API](docs/api.md#c-api)。
+  [v1.0.0 发布版](https://github.com/gulldan/udlex/releases/tag/v1.0.0)提供 Linux 和
+  macOS 的预编译包（`udlex-native-1.0.0-*.tar.gz`）；见 [C API](docs/api.md#c-api)。
 - **Go**：[gulldan/udlex-go](https://github.com/gulldan/udlex-go)。
 
 ## 许可证

@@ -135,7 +135,8 @@ fn edit_between(lemma: &[char], answer: &str) -> Edit {
     )
 }
 
-/// Applies the longest suffix's edit; an identity edit there keeps the lemma.
+/// Applies the longest suffix's edit; an identity edit there keeps the lemma,
+/// and so does one that would leave nothing of it.
 fn respell(lemma: &str, suffixes: &HashMap<String, Edit>) -> Option<String> {
     let original: Vec<char> = lemma.chars().collect();
     let lower: Vec<char> = lemma.to_lowercase().chars().collect();
@@ -154,7 +155,8 @@ fn respell(lemma: &str, suffixes: &HashMap<String, Edit>) -> Option<String> {
             return None;
         }
         let kept = original.get(..original.len().checked_sub(*cut)?)?;
-        return Some(kept.iter().copied().chain(add.chars()).collect());
+        let respelled: String = kept.iter().copied().chain(add.chars()).collect();
+        return (!respelled.is_empty()).then_some(respelled);
     }
     None
 }
@@ -233,6 +235,13 @@ mod tests {
             Some("laulaa")
         );
         assert_eq!(external.get("talossa").map(String::as_str), Some("talo"));
+    }
+
+    #[test]
+    fn an_edit_never_leaves_an_empty_lemma() {
+        let suffixes = HashMap::from([("en".to_owned(), (2, String::new()))]);
+        assert_eq!(respell("wohnen", &suffixes).as_deref(), Some("wohn"));
+        assert_eq!(respell("en", &suffixes), None);
     }
 
     #[test]

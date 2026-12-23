@@ -1,8 +1,8 @@
 """Turn each pinned source into per-language ``form, lemma, count`` tables.
 
-Only lexical rows survive: one token on each side, no control characters,
-NFC. Counts keep how many analyses support a pair, which the later resolution
-of one lemma per form needs. Nothing here looks at any treebank.
+Only lexical rows survive: one token on each side, no control or invisible
+characters, NFC. Counts keep how many analyses support a pair, which the later
+resolution of one lemma per form needs. Nothing here looks at any treebank.
 """
 
 from __future__ import annotations
@@ -30,7 +30,9 @@ from common import (
     LANGUAGES,
     POLICY,
     SOURCES,
+    digest_bytes,
     jobs,
+    json_bytes,
     lexical,
     nfc,
     read_json,
@@ -51,6 +53,23 @@ SKIP_TAGS = {
     "canonical",
     "error-unknown-tag",
 }
+# Soft hyphen, zero width space, word joiner, byte order mark and direction marks:
+# nobody types them. The zero width joiners are spelling in some scripts and stay.
+INVISIBLE = re.compile(
+    "[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]"
+)
+# The treebanks of these languages are in Latin transliteration, their dictionaries
+# in Gothic letters and in Devanagari: the rows are given in both.
+ROMANISED = {"got", "san"}
+CONSONANTS = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळ"
+VOWEL_SIGNS = "ािीुूृॄॢॣेैोौ"
+LETTERS = f"{CONSONANTS}अ{VOWEL_SIGNS}आइईउऊऋॠऌॡएऐओऔंःँऽ𐌰𐌱𐌲𐌳𐌴𐌵𐌶𐌷𐌸𐌹𐌺𐌻𐌼𐌽𐌾𐌿𐍀𐍂𐍃𐍄𐍅𐍆𐍇𐍈𐍉"
+ROMAN = (
+    "k kh g gh ṅ c ch j jh ñ ṭ ṭh ḍ ḍh ṇ t th d dh n p ph b bh m y r l v ś ṣ s h ḻ a "
+    "ā i ī u ū ṛ ṝ ḷ ḹ e ai o au ā i ī u ū ṛ ṝ ḷ ḹ e ai o au ṃ ḥ m̐ ' "
+    "a b g d e q z h þ i k l m n j u p r s t w f x ƕ o"
+)
+LATIN = str.maketrans(dict(zip(LETTERS, ROMAN.split(), strict=True)) | {"्": ""})
 
 
 def language_codes() -> dict[str, list[str]]:
@@ -86,8 +105,10 @@ def wiktextract(path: Path) -> Iterator[tuple[str, str, str]]:
             if not senses or any(not s.get("form_of") for s in senses):
                 yield code, word, word
                 for form in entry.get("forms") or ():
-                    text = form.get("form")
-                    if text and not SKIP_TAGS.intersection(form.get("tags") or ()):
+                    text = form.get("form") or ""
+                    # Tables mark an empty cell with a dash, a dot or a comma.
+                    empty = not any(map(str.isalnum, text))
+                    if not empty and not SKIP_TAGS.intersection(form.get("tags") or ()):
                         yield code, text, word
 
 
@@ -274,9 +295,11 @@ def sloleks(path: Path) -> Iterator[tuple[str, str]]:
     """Sloleks 3.0: every orthographic word form of each entry."""
     for entry in xml_entries(path, r".*\.xml", "entry"):
         lemma = next((e.text for e in local(entry, "lemma") if e.text), None)
-        for form in local(entry, "form"):
-            if lemma and form.text:
-                yield form.text, lemma
+        # Its other `form` elements are accented spellings, IPA and SAMPA.
+        for orthography in local(entry, "orthography"):
+            for form in local(orthography, "form"):
+                if lemma and form.text:
+                    yield form.text, lemma
 
 
 def tezaurs(path: Path) -> Iterator[tuple[str, str]]:
@@ -331,6 +354,13 @@ PARSERS: dict[str, Callable[[Path], Iterator[tuple[str, str]]]] = {
 
 def flush(out: Path, iso: str, pairs: Counter[tuple[str, str]]) -> dict:
     """Write one language table sorted by form and lemma."""
+    if iso in ROMANISED:
+        latin: Counter[tuple[str, str]] = Counter()
+        for pair, count in pairs.items():
+            romanised = romanise(pair[0]), romanise(pair[1])
+            if romanised != pair:
+                latin[romanised] += count
+        pairs = pairs + latin
     path = out / f"{iso}.tsv.gz"
     with (
         path.open("wb") as raw,
@@ -347,8 +377,15 @@ def flush(out: Path, iso: str, pairs: Counter[tuple[str, str]]) -> dict:
 
 def clean(form: str, lemma: str) -> tuple[str, str] | None:
     """NFC pair, or ``None`` for anything that is not one token on each side."""
-    form, lemma = nfc(form.strip()), nfc(lemma.strip())
+    form, lemma = (nfc(INVISIBLE.sub("", s).strip()) for s in (form, lemma))
     return (form, lemma) if lexical(form) and lexical(lemma) else None
+
+
+def romanise(word: str) -> str:
+    """A word in Gothic letters or Devanagari as the treebanks write it."""
+    # A consonant without a vowel sign or a virama carries an a.
+    word = re.sub(f"[{CONSONANTS}](?![{VOWEL_SIGNS}्])", r"\g<0>अ", word)
+    return nfc(word.translate(LATIN))
 
 
 def spool_wiktextract(path: Path, out: Path) -> dict:
@@ -414,40 +451,64 @@ def restore(source: dict, cache: Path, out: Path, inputs: list[str]) -> dict:
     return manifest
 
 
+def recipe_digest(source: dict) -> str:
+    """What turns a source's files into its tables: its entry and this code."""
+    parts = [
+        {k: source.get(k) for k in ("parser", "format", "languages", "files")},
+        language_codes() if source["parser"] == "wiktextract" else None,
+        [sha256(Path(p)) for p in (__file__, Path(__file__).with_name("common.py"))],
+    ]
+    return digest_bytes(json_bytes(parts))
+
+
+def parse(source: dict, cache: Path, out: Path) -> dict:
+    """Write the tables of one source from its upstream files."""
+    if source["parser"] == "wiktextract":
+        return spool_wiktextract(cache / source["files"][0]["sha256"], out)
+    notices: list[str] = []
+    tables: dict[str, Counter[tuple[str, str]]] = {}
+    for item in (f for f in source["files"] if "notice" not in f):
+        path = cache / item["sha256"]
+        if source["parser"] == "table":
+            reader = table(path, item.get("format") or source["format"], notices)
+        else:
+            reader = PARSERS[source["parser"]](path)
+        rows = [p for x, y in reader if (p := clean(x, y))]
+        for iso in item.get("languages") or source["languages"]:
+            tables.setdefault(iso, Counter()).update(rows)
+    if notices:
+        (out / "NOTICE.txt").write_text(notices[0] + "\n", encoding="utf-8")
+    return {iso: flush(out, iso, pairs) for iso, pairs in sorted(tables.items())}
+
+
 def extract(source: dict, cache: Path, root: Path) -> dict:
     """Extract one source into ``root/<id>/<iso>.tsv.gz``; resumable per source."""
-    out = root / source["id"]
-    manifest = out / "manifest.json"
+    done = root / source["id"]
     inputs = [f["sha256"] for f in source["files"] if "notice" not in f]
-    if manifest.is_file() and read_json(manifest).get("inputs") == inputs:
-        return read_json(manifest)
+    recipe = recipe_digest(source)
+    if (done / "manifest.json").is_file():
+        found = read_json(done / "manifest.json")
+        if found.get("inputs") == inputs and found.get("recipe") == recipe:
+            return found
+    # Only complete and checked tables get the source's own name.
+    out = root / f"{source['id']}.partial"
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     if source.get("mirror") and not all((cache / i).is_file() for i in inputs):
-        return restore(source, cache, out, inputs)
-    if source["parser"] == "wiktextract":
-        languages = spool_wiktextract(cache / source["files"][0]["sha256"], out)
+        result = restore(source, cache, out, inputs)
     else:
-        notices: list[str] = []
-        tables: dict[str, Counter[tuple[str, str]]] = {}
-        for item in (f for f in source["files"] if "notice" not in f):
-            path = cache / item["sha256"]
-            if source["parser"] == "table":
-                reader = table(path, item.get("format") or source["format"], notices)
-            else:
-                reader = PARSERS[source["parser"]](path)
-            rows = [p for x, y in reader if (p := clean(x, y))]
-            for iso in item.get("languages") or source["languages"]:
-                tables.setdefault(iso, Counter()).update(rows)
-        languages = {
-            iso: flush(out, iso, pairs) for iso, pairs in sorted(tables.items())
+        result = {
+            "id": source["id"],
+            "inputs": inputs,
+            "recipe": recipe,
+            "languages": parse(source, cache, out),
         }
-        if notices:
-            (out / "NOTICE.txt").write_text(notices[0] + "\n", encoding="utf-8")
-    result = {"id": source["id"], "inputs": inputs, "languages": languages}
-    write_json(manifest, result)
-    print(source["id"], len(languages), "languages", flush=True)
+        write_json(out / "manifest.json", result)
+        print(source["id"], len(result["languages"]), "languages", flush=True)
+    if done.exists():
+        shutil.rmtree(done)
+    out.rename(done)
     return result
 
 

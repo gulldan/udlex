@@ -4,6 +4,7 @@
 
 import argparse
 import gzip
+import html
 import io
 import json
 import os
@@ -80,6 +81,65 @@ def dictionary_wheel(tag: str, project: str) -> str:
     return wheel
 
 
+NOTICES = "Rust crates compiled into the udlex wheels and C libraries"
+
+
+def standard_library() -> str:
+    """Return the licence texts of std and of the crates linked into it."""
+
+    def rustc(item: str) -> Path:
+        command = ["rustc", f"--print={item}"]
+        return Path(subprocess.check_output(command, encoding="utf-8").strip())  # noqa: S603
+
+    pages = rustc("sysroot") / "share/doc/rust"
+    crate = re.compile(r"<h3>\W*([\w-]+)-(?=\d)")
+    libraries = rustc("target-libdir").glob("lib*.rlib")
+    linked = {path.name[3:].rsplit("-", 1)[0] for path in libraries}
+    text = ""
+    # The page of std leaves out the crates behind backtraces; that of rustc has them.
+    for page in ("COPYRIGHT-library.html", "COPYRIGHT.html"):
+        head, *crates = crate.split((pages / page).read_text(encoding="utf-8"))
+        text = text or head
+        for name, licence in zip(crates[::2], crates[1::2], strict=True):
+            if name.replace("-", "_") in linked:
+                text += f"{name} {licence}"
+        linked -= {name.replace("-", "_") for name in crates[::2]}
+    return html.unescape(re.sub("<[^>]*>", "", text)).strip()
+
+
+def notices(*binary: str) -> str:
+    """Return the licence texts of the crates compiled into one binary package."""
+
+    def cargo(*args: str) -> str:
+        command = ["cargo", *args, "--locked", "--manifest-path=rust/Cargo.toml"]
+        return subprocess.check_output(command, encoding="utf-8")  # noqa: S603
+
+    tree = cargo("tree", *binary, "--edges=normal,no-proc-macro", "--prefix=none")
+    linked = {" ".join(line.split()[:2]) for line in tree.splitlines()}
+    metadata = json.loads(cargo("metadata", "--format-version=1", "--all-features"))
+    users: dict[str, list[str]] = {}
+    for crate in metadata["packages"]:
+        name = f"{crate['name']} v{crate['version']}"
+        if name not in linked or crate["source"] is None:  # our own have no source
+            continue
+        files = [
+            path
+            for path in sorted(Path(crate["manifest_path"]).parent.iterdir())
+            if re.match("licen[cs]e|copying|copyright", path.name, re.IGNORECASE)
+        ]
+        # Where a crate offers MIT among others, MIT is taken.
+        if any("mit" in path.name.lower() for path in files):
+            others = re.compile("apache|zlib|copying", re.IGNORECASE)
+            files = [path for path in files if not others.search(path.name)]
+        texts = [path.read_text(encoding="utf-8", errors="replace") for path in files]
+        for text in texts or [f"{crate['license']}, {crate['repository']}"]:
+            users.setdefault(text.strip(), []).append(name)
+    rule = "=" * 72
+    sections = [f"{', '.join(names)}\n\n{text}" for text, names in users.items()]
+    sections = [f"{NOTICES}:", standard_library(), *sections]
+    return "".join(f"\n{rule}\n{section}\n" for section in sections)
+
+
 def check_wheel() -> None:
     """Check the built wheel's authoritative ABI tags and native extension."""
     platform = os.environ["WHEEL_PLATFORM"]
@@ -107,6 +167,11 @@ def check_wheel() -> None:
         extensions = [name for name in names if name.endswith(suffix)]
         if tags != expected_tags or len(extensions) != 1:
             sys.exit(f"incompatible wheel tags or native extension in {expected}")
+        licence = wheel.read(f"udlex-{version}.dist-info/licenses/LICENSE")
+        if not all(
+            text in licence for text in (NOTICES.encode(), b"Rust Standard Library")
+        ):
+            sys.exit("wheel lacks the licences of the crates compiled into it")
         extension = wheel.read(extensions[0])
         build_paths = (b"/Users/", b"/home/runner/", b"/root/.cargo/", b"runneradmin")
         if any(path in extension for path in build_paths):
@@ -127,8 +192,8 @@ GNU_LIBS = "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc"
 APPLE_LIBS = "-liconv -lSystem -lc -lm"
 # Platform: summary, shared suffix, static flags from --print=native-static-libs.
 NATIVE = {
-    "linux-x86_64": ("Linux x86-64, glibc 2.34 or later", "so", GNU_LIBS),
-    "linux-aarch64": ("Linux aarch64, glibc 2.34 or later", "so", GNU_LIBS),
+    "linux-x86_64": ("Linux x86-64, glibc 2.28 or later", "so", GNU_LIBS),
+    "linux-aarch64": ("Linux aarch64, glibc 2.28 or later", "so", GNU_LIBS),
     "macos-arm64": ("macOS arm64 (11.0 or later)", "dylib", APPLE_LIBS),
     "macos-x86_64": ("macOS x86_64 (10.12 or later)", "dylib", APPLE_LIBS),
 }
@@ -142,11 +207,14 @@ def pack_native(platform: str, built: Path) -> None:
     name = f"udlex-native-{version}-{platform}"
     linking = (
         f"{summary}. Include include/udlex.h.\n"
-        "Shared link: -L. -ludlex_capi\n"
+        'Shared link: -L. -ludlex_capi -Wl,-rpath,"$PWD"\n'
+        f"At run time the program looks for {library} in the -rpath directory.\n"
         f"Static link: libudlex_capi.a {static}\n"
+        "Beside another Rust static library only the shared link works.\n"
     ).encode()
+    licence = Path("LICENSE").read_bytes() + notices("-p", "udlex-capi").encode()
     members = [
-        ("LICENSE", Path("LICENSE").read_bytes(), 0o644),
+        ("LICENSE", licence, 0o644),
         ("LINKING.txt", linking, 0o644),
         ("include/udlex.h", Path("rust/capi/include/udlex.h").read_bytes(), 0o644),
         ("libudlex_capi.a", (built / "libudlex_capi.a").read_bytes(), 0o644),
@@ -173,7 +241,8 @@ def main() -> None:
     """Run one release check."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "step", choices=("prepare", "tag", "dictionary-wheel", "wheel", "native")
+        "step",
+        choices=("prepare", "tag", "dictionary-wheel", "notices", "wheel", "native"),
     )
     parser.add_argument("tag", nargs="?")
     parser.add_argument("built", nargs="?", type=Path)
@@ -188,6 +257,9 @@ def main() -> None:
         if args.tag is None:
             parser.error("dictionary-wheel step requires a release tag")
         print(dictionary_wheel(args.tag, os.environ["RELEASE_PROJECT"]))
+    elif args.step == "notices":
+        text = notices("-p", "udlex-rs", "--features", "python")
+        sys.stdout.buffer.write(text.encode())
     elif args.step == "native":
         if args.tag not in NATIVE or args.built is None:
             parser.error("native step requires a platform and the build directory")

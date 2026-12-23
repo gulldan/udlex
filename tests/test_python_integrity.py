@@ -1,10 +1,14 @@
-"""Fail-closed readers, native builder inputs and legacy journal recovery."""
+"""Fail-closed readers and native builder inputs."""
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
+import os
 import re
+import time
+import weakref
 from enum import Enum
 from typing import TYPE_CHECKING, cast
 
@@ -12,36 +16,13 @@ import pytest
 
 import udlex
 from udlex import _udlex, bundle
-from udlex._io import (
-    INSTALL_JOURNAL,
-    atomic_write_text,
-    bundle_lock,
-    read_bounded_regular,
-    recover_bundle_transactions,
-    strict_json_loads,
-)
+from udlex._io import _stable_descriptor, read_bounded_regular, strict_json_loads
+from udlex.cli import main
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
     from typing import Any
-
-_normalized_rows = cast(
-    "Callable[[str], int]", vars(_udlex)["_validate_normalized_rows"]
-)
-_source_table_batch = cast("Callable[..., object]", vars(_udlex)["_source_table_batch"])
-
-_script_compatibility = cast(
-    "Callable[[str, list[tuple[str, str]]], bytes]",
-    vars(_udlex)["_script_compatibility"],
-)
-
-
-_locale_lower = cast(
-    "Callable[[str, list[str]], list[str]]",
-    vars(_udlex)["_locale_lower"],
-)
-
 
 _ENGLISH_FORMS = (
     ("cars", "car"),
@@ -167,6 +148,7 @@ def test_rich_batch_distinguishes_every_token_fallback_class(tmp_path: Path) -> 
     assert [info.lemma for info in infos] == lexicon.lemmatize(
         tokens, protected=protected, entities=entities
     )
+    assert infos[7].lemma is tokens[7]
     assert repr(infos[0]) == 'LemmaInfo(lemma="car", source=Source.EXACT)'
     assert all(
         not hasattr(infos[0], field) for field in ("lemmatized", "known", "changed")
@@ -177,6 +159,22 @@ def test_rich_batch_distinguishes_every_token_fallback_class(tmp_path: Path) -> 
         masks: dict[str, Any] = {name: [False]}
         with pytest.raises(ValueError, match=rf"{name} has 1 items, expected 2"):
             lexicon.lemmatize(["cars", "outside"], **masks, info=True)
+
+
+class _Token(str):
+    __slots__ = ("__weakref__", "answer")
+    answer: udlex.LemmaInfo
+
+
+def test_a_token_that_keeps_its_answer_is_freed(tmp_path: Path) -> None:
+    lexicon = _entity_lexicon(tmp_path / "en_test")
+    one, row = _Token("§§§"), _Token("§§§")
+    one.answer = lexicon.lemma(one, info=True)
+    (row.answer,) = lexicon.lemmatize([row], info=True)
+    seen = [weakref.ref(one), weakref.ref(row)]
+    del one, row
+    gc.collect()
+    assert [token() for token in seen] == [None, None]
 
 
 def test_entity_protection_provenance_and_batch_masks(tmp_path: Path) -> None:
@@ -210,6 +208,19 @@ def test_entity_protection_provenance_and_batch_masks(tmp_path: Path) -> None:
         lexicon.lemmatize(["cars", "OpenAI"], entities=[True])
     with pytest.raises(AttributeError):
         cast("Any", entity).lemma = "changed"
+
+
+def test_verify_refuses_a_damaged_entity_table(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "en_test"
+    _entity_lexicon(root)
+    _udlex.prune_bundle(str(root))
+    table = bundle.active_directory(root) / "entities.da"
+    table.write_bytes(bytes(table.stat().st_size))
+
+    assert main(["--bundle", str(tmp_path), "verify"]) == 1
+    assert "entities.da" in capsys.readouterr().out
 
 
 def test_span_lookup_probes_whole_span_then_token_chain_then_identity(
@@ -294,6 +305,8 @@ def test_strict_json_rejects_duplicates_and_nonfinite_numbers() -> None:
         with pytest.raises(ValueError, match="non-finite JSON number"):
             strict_json_loads(payload, "control.json")
     assert strict_json_loads('{"p": 1e-400}', "underflow") == {"p": 0.0}
+    with pytest.raises(ValueError, match="invalid JSON"):
+        strict_json_loads("[" * 100_000, "control.json")
 
 
 def test_bounded_control_file_reader_rejects_links_and_oversize(
@@ -309,23 +322,56 @@ def test_bounded_control_file_reader_rejects_links_and_oversize(
         read_bounded_regular(target, 1, description="test manifest")
 
 
-def test_bundle_lock_rejects_symlink_targets(tmp_path: Path) -> None:
-    directory = tmp_path / "bundle"
-    directory.mkdir()
-    target = tmp_path / "victim"
-    target.write_text("do not touch", encoding="utf-8")
-    (directory / ".udlex.lock").symlink_to(target)
-    with pytest.raises(OSError, match="unsafe bundle lock"), bundle_lock(directory):
-        pass
-    assert target.read_text(encoding="utf-8") == "do not touch"
+@pytest.mark.skipif(os.name == "nt", reason="an open file cannot be replaced there")
+@pytest.mark.parametrize("moment", ["open", "read"])
+def test_a_control_file_replaced_by_rename_meanwhile_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    path = tmp_path / "current"
+    path.write_text("whole", encoding="utf-8")
+    real = getattr(os, moment)
 
-    linked = tmp_path / "linked"
-    linked.symlink_to(directory, target_is_directory=True)
-    with pytest.raises(OSError, match="symlink bundle directory"), bundle_lock(linked):
-        pass
+    def replace_first(*arguments: object) -> object:
+        staged = tmp_path / "staged"
+        staged.write_text("whole", encoding="utf-8")
+        staged.replace(path)
+        return real(*arguments)
+
+    monkeypatch.setattr(os, moment, replace_first)
+    assert read_bounded_regular(path, 1024) == b"whole"
 
 
-def test_generation_resolver_rejects_whitespace_and_symlinks(tmp_path: Path) -> None:
+def test_a_link_swapped_in_before_opening_is_refused_without_o_nofollow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "current"
+    path.write_text("whole", encoding="utf-8")
+    target = tmp_path / "target"
+    target.write_text("other", encoding="utf-8")
+    real = os.open
+
+    def swap_first(name: Path, flags: int) -> int:
+        path.unlink()
+        path.symlink_to(target)
+        return real(name, flags)
+
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)  # as on Windows
+    monkeypatch.setattr(os, "open", swap_first)
+    with pytest.raises(OSError, match="unsafe"):
+        read_bounded_regular(path, 1024)
+
+
+def test_a_hard_link_made_during_a_read_is_not_a_change(tmp_path: Path) -> None:
+    target = tmp_path / "target.json"
+    target.write_text("{}", encoding="utf-8")
+    with _stable_descriptor(target, 1024, "test manifest"):
+        time.sleep(0.02)  # longer than one tick of the clock that stamps files
+        (tmp_path / "link").hardlink_to(target)
+
+
+def test_generation_resolver_rejects_whitespace_and_follows_links(
+    tmp_path: Path,
+) -> None:
     root = tmp_path / "lexicon"
     generation = root / ".generations" / "good"
     generation.mkdir(parents=True)
@@ -335,14 +381,13 @@ def test_generation_resolver_rejects_whitespace_and_symlinks(tmp_path: Path) -> 
 
     (root / "current").unlink()
     (root / "current").symlink_to(tmp_path / "pointer")
-    with pytest.raises(bundle.BundleMetadataError, match="regular text file"):
+    with pytest.raises(FileNotFoundError):
         bundle.active_directory(root)
 
-    (root / "current").unlink()
-    (root / "current").write_text("linked\n", encoding="utf-8")
-    (root / ".generations" / "linked").symlink_to(generation, target_is_directory=True)
-    with pytest.raises(bundle.BundleMetadataError, match="real directory"):
-        bundle.active_directory(root)
+    (tmp_path / "pointer").write_text("linked\n", encoding="utf-8")
+    linked = root / ".generations" / "linked"
+    linked.symlink_to(generation, target_is_directory=True)
+    assert bundle.active_directory(root) == linked
 
 
 _MEASURED = {
@@ -395,6 +440,10 @@ def test_active_metadata_accepts(
     ("mutate", "message"),
     [
         (lambda meta: meta.update(selected_on="test"), "train-cv"),
+        (lambda meta: meta.update(selected_on=[]), "train-cv"),
+        (lambda meta: meta["codecs"].update(exact=[]), "invalid codec"),
+        (lambda meta: meta.update(traffic={"lower": 10**400}), "invalid traffic"),
+        (lambda meta: meta.update(_MEASURED, accuracy=10**400), "between 0 and 1"),
         (lambda meta: meta.update(source=""), "non-empty string"),
         (
             lambda meta: meta["entries"].update(exact=2**64 - 1, lower=1),
@@ -412,6 +461,10 @@ def test_active_metadata_accepts(
     ],
     ids=[
         "test-selection",
+        "list-selection",
+        "list-codec",
+        "huge-traffic",
+        "huge-accuracy",
         "empty-source",
         "u64-aggregate",
         "zero-gold-tokens",
@@ -442,38 +495,227 @@ def _corpus(path: Path, tokens: list[str], lemmas: list[str], upos: list[str]) -
     return path
 
 
-def test_no_dev_build_uses_form_disjoint_train_cv(tmp_path: Path) -> None:
+def _build(
+    destination: Path,
+    **options: Any,  # noqa: ANN401 - forwarded keyword options of build_lexicon
+) -> _udlex.Outcome:
+    """Build a lexicon from the inputs a test names and nothing else."""
+    defaults: dict[str, Any] = {
+        "train": None,
+        "dev": None,
+        "test": None,
+        "paradigms": [],
+        "name": destination.name,
+        "language": "Testish",
+        "iso639_3": "xxa",
+    }
+    return _udlex.build_lexicon(str(destination), **(defaults | options))
+
+
+def test_no_dev_build_selects_nothing(tmp_path: Path) -> None:
     training = _corpus(
         tmp_path / "train.jsonl",
         [f"stem{index:03d}ies" for index in range(300)],
         [f"stem{index:03d}y" for index in range(300)],
         ["NOUN"] * 300,
     )
-    destination = tmp_path / "xx_cv"
+    destination = tmp_path / "xx_no_dev"
     outcome = _udlex.build_lexicon(
         str(destination),
         train=str(training),
         dev=str(tmp_path / "absent.dev.jsonl"),
         test=str(tmp_path / "absent.test.jsonl"),
         paradigms=[],
-        name="xx_cv",
-        language="Crossvalidationish",
+        name="xx_no_dev",
+        language="Nodevish",
         iso639_3="xxa",
     )
 
     assert outcome is not None
-    assert outcome.selected_on == "train-cv"
+    assert (outcome.variant, outcome.selected_on) == ("full", None)
     assert not outcome.tuned_on_dev
     assert outcome.observed_inputs == [
         (
             "corpus",
-            "xx_cv.train",
+            "xx_no_dev.train",
             training.stat().st_size,
             hashlib.sha256(training.read_bytes()).hexdigest(),
         )
     ]
-    assert bundle.read_meta(destination).selected_on == "train-cv"
-    assert udlex.Lexicon(str(destination)).lemma("stem042ies") == "stem042y"
+    assert bundle.read_meta(destination).selected_on is None
+    assert udlex.Lexicon(str(destination)).lemma("stem999ies") == "stem999y"
+
+
+_PLAIN = {f"word{index:03d}": f"word{index:03d}" for index in range(300)}
+_IRREGULAR = {"mice": "mouse", "geese": "goose", "feet": "foot"}
+
+
+@pytest.mark.parametrize(
+    ("text", "table"),
+    [(_PLAIN | _IRREGULAR, {}), ({}, _PLAIN | _IRREGULAR), (_PLAIN, _IRREGULAR)],
+    ids=["text", "table", "text-and-table"],
+)
+def test_build_without_dev_answers_every_word_it_was_given(
+    tmp_path: Path, text: dict[str, str], table: dict[str, str]
+) -> None:
+    """Three irregular words are too few to pay off on held-out words."""
+    train = _corpus(
+        tmp_path / "train.jsonl", [*text], [*text.values()], ["NOUN"] * len(text)
+    )
+    words = tmp_path / "words.tsv"
+    words.write_text(
+        "".join(f"{form}\t{lemma}\n" for form, lemma in table.items()),
+        encoding="utf-8",
+    )
+    _udlex.build_lexicon(
+        str(tmp_path / "xx_given"),
+        train=str(train),
+        dev=None,
+        test=None,
+        paradigms=[("words", str(words), False, False)],
+        name="xx_given",
+        language="Nodevish",
+        iso639_3="xxa",
+    )
+
+    lexicon = udlex.Lexicon(str(tmp_path / "xx_given"))
+    assert lexicon.lemmatize([*_IRREGULAR]) == [*_IRREGULAR.values()]
+
+
+def test_own_words_survive_a_dev_split_that_never_uses_them(tmp_path: Path) -> None:
+    train = _corpus(
+        tmp_path / "train.jsonl", ["cats", "dogs"], ["cat", "dog"], ["NOUN"] * 2
+    )
+    dev = _corpus(tmp_path / "dev.jsonl", ["cats"], ["cat"], ["NOUN"])
+    words = tmp_path / "words.tsv"
+    words.write_text("mice\tmouse\n", encoding="utf-8")
+    outcome = _udlex.build_lexicon(
+        str(tmp_path / "xx_own"),
+        train=str(train),
+        dev=str(dev),
+        test=None,
+        paradigms=[("words", str(words), False, False)],
+        name="xx_own",
+        language="Devish",
+        iso639_3="xxa",
+    )
+
+    assert (outcome.variant, outcome.selected_on) == ("lookup", "dev")
+    # udlex 1.0 would derive another variant from what this dev split measured.
+    (stored,) = (tmp_path / "xx_own" / ".generations").glob("*/meta.json")
+    meta = json.loads(stored.read_text(encoding="utf-8"))
+    assert "selection" not in meta
+    assert meta["measured"] == outcome.selection
+    (listed,) = udlex.supported_languages(tmp_path)
+    assert (listed.selection_accuracy, listed.selection_baseline) == (1.0, 0.0)
+    assert listed.is_useful
+    lexicon = udlex.Lexicon(str(tmp_path / "xx_own"))
+    assert lexicon.lemmatize(["dogs", "mice"]) == ["dog", "mouse"]
+
+
+def test_text_too_small_to_tune_keeps_the_given_threshold(tmp_path: Path) -> None:
+    training = _corpus(tmp_path / "train.jsonl", ["cats"], ["cat"], ["NOUN"])
+    outcome = _udlex.build_lexicon(
+        str(tmp_path / "xx_small"),
+        train=str(training),
+        dev=None,
+        test=None,
+        paradigms=[],
+        name="xx_small",
+        language="Smallish",
+        iso639_3="xxa",
+        proper_noun_threshold=2.0,
+    )
+    assert outcome.thresholds == (0.0, 2.0)
+
+
+@pytest.mark.parametrize("dev", ["", '{"tokens": ["this", "bus"]}\n'])
+def test_word_table_alone_guesses_only_its_own_lemmas(tmp_path: Path, dev: str) -> None:
+    unjudging = tmp_path / "dev.jsonl"
+    unjudging.write_text(dev, encoding="utf-8")
+    plurals = tmp_path / "plurals.tsv"
+    plurals.write_text(
+        "cats\tcat\ndogs\tdog\ncups\tcup\npens\tpen\nbeds\tbed\nsent\tsend\n",
+        encoding="utf-8",
+    )
+    _udlex.build_lexicon(
+        str(tmp_path / "xx_plurals"),
+        train=None,
+        dev=str(unjudging),
+        test=None,
+        paradigms=[("plurals", str(plurals), False, False)],
+        name="xx_plurals",
+        language="Nodevish",
+        iso639_3="xxa",
+    )
+
+    lexicon = udlex.Lexicon(str(tmp_path / "xx_plurals"))
+    assert lexicon.lemmatize(["cats", "sends", "this", "is", "bus"]) == [
+        "cat",
+        "send",
+        "this",
+        "is",
+        "bus",
+    ]
+
+
+def test_spaces_around_a_table_cell_are_not_part_of_the_word(tmp_path: Path) -> None:
+    words = tmp_path / "words.tsv"
+    words.write_text(" mice \tmouse \ngeese\u00a0\tgoose\n", encoding="utf-8")
+    names = tmp_path / "names.tsv"
+    names.write_text(" Parises\tParis \tinflection \n", encoding="utf-8")
+    _build(
+        tmp_path / "xx_spaces",
+        paradigms=[("words", str(words), False, False)],
+        entities=[("names", str(names), False)],
+    )
+    lexicon = udlex.Lexicon(str(tmp_path / "xx_spaces"))
+    assert lexicon.lemmatize(["mice", "geese"]) == ["mouse", "goose"]
+    assert lexicon.lemma("Parises", entity=True) == "Paris"
+
+
+@pytest.mark.parametrize(("case", "accuracy"), [("keep", 0.0), ("surface", 1.0)])
+def test_reported_accuracy_is_that_of_the_shipped_token_case(
+    tmp_path: Path, case: str, accuracy: float
+) -> None:
+    table = tmp_path / "table.tsv"
+    table.write_text("new-yorkers\tnew-yorker\n", encoding="utf-8")
+    gold = tmp_path / "test.jsonl"
+    gold.write_text(
+        '{"tokens": ["two", "New-Yorkers"], "lemmas": [null, "New-Yorker"]}\n',
+        encoding="utf-8",
+    )
+    outcome = _build(
+        tmp_path / "xx_case",
+        test=str(gold),
+        paradigms=[("table", str(table), False, False)],
+        token_case=case,
+    )
+    answers = udlex.Lexicon(str(tmp_path / "xx_case")).lemmatize(["two", "New-Yorkers"])
+    assert outcome.accuracy == accuracy == (answers[1] == "New-Yorker")
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("compound_marker", "xx", 'must be one character, got "xx"'),
+        ("span_case", "x", 'must be "transfer" or "verbatim", got "x"'),
+        ("span_multiword", "x", 'must be "identity", "compose" or "head", got "x"'),
+        ("token_case", "x", 'must be "keep" or "surface", got "x"'),
+        ("proper_noun_threshold", 3.5, "must lie in 0.0..=2.0, got 3.5"),
+    ],
+)
+def test_a_wrong_build_option_names_the_accepted_values(
+    tmp_path: Path, option: str, value: object, message: str
+) -> None:
+    with pytest.raises(ValueError, match=f"^{option} {re.escape(message)}$"):
+        _build(tmp_path / "xx_option", **{option: value})
+
+
+def test_an_unknown_variant_names_the_accepted_ones() -> None:
+    tables = udlex.build([("cats", "cat", False)], [])
+    with pytest.raises(ValueError, match=r'^variant must be "full", .*, got "fulll"$'):
+        udlex.score(tables, (0.0, 0.0), "fulll", [])
 
 
 def test_outcome_selection_mirrors_the_receipt_the_generation_stores(
@@ -530,11 +772,81 @@ def test_outcome_selection_mirrors_the_receipt_the_generation_stores(
     assert udlex.Lexicon(str(destination)).lemma("helped") == "help"
 
 
+@pytest.mark.parametrize(
+    "mistyped",
+    [
+        {"train": "no-such-file"},
+        {"paradigms": [("terms", "no-such-file", False, False)]},
+        {"entities": [("names", "no-such-file", False)]},
+    ],
+    ids=["corpus", "table", "entities"],
+)
+def test_a_mistyped_input_is_an_error_not_an_empty_dictionary(
+    tmp_path: Path, mistyped: dict[str, Any]
+) -> None:
+    with pytest.raises(OSError, match="no-such-file"):
+        _build(tmp_path / "xxa", **mistyped)
+    assert not (tmp_path / "xxa").exists()
+
+
+@pytest.mark.parametrize(
+    ("wrong", "message"),
+    [
+        ({"name": "xx_terms"}, "must be named like the lexicon"),
+        ({"iso639_3": "en"}, "three ASCII lowercase letters"),
+        ({"iso639_3": "ENG"}, "three ASCII lowercase letters"),
+        ({"language": ""}, "language must be non-empty"),
+    ],
+)
+def test_names_no_reader_would_open_are_refused_before_the_work(
+    tmp_path: Path, wrong: dict[str, str], message: str
+) -> None:
+    with pytest.raises(OSError, match=message):
+        _build(tmp_path / "xxa", train="never-opened", **wrong)
+    assert not (tmp_path / "xxa").exists()
+
+
+def test_a_missing_directory_is_reported_before_the_work(tmp_path: Path) -> None:
+    with pytest.raises(OSError, match="absent: "):
+        _build(tmp_path / "absent" / "xxa", train="never-opened")
+
+
+@pytest.mark.parametrize("manifest", ["manifest.json", ".manifests"])
+def test_a_build_leaves_a_bundle_with_a_manifest_alone(
+    tmp_path: Path, manifest: str
+) -> None:
+    """Its manifest would not match, and every other language would stop loading."""
+    (tmp_path / manifest).mkdir()
+    with pytest.raises(OSError, match="build into another directory"):
+        _build(tmp_path / "xxa", train="never-opened")
+    assert not (tmp_path / "xxa").exists()
+
+
+def test_the_current_directory_is_a_lexicon_like_any_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table = tmp_path / "words.tsv"
+    table.write_text("mice\tmouse\n", encoding="utf-8")
+    words = [("mine", str(table), False, True)]
+    _build(tmp_path / "xxa", paradigms=words)
+    monkeypatch.chdir(tmp_path / "xxa")
+    here = tmp_path.relative_to(tmp_path)
+    assert udlex.Lexicon(here).lemma("mice") == "mouse"
+    with pytest.raises(OSError, match="must be named like the lexicon"):
+        _build(here, paradigms=words, name="xxb")
+    (tmp_path / "manifest.json").mkdir()
+    with pytest.raises(OSError, match="build into another directory"):
+        _build(here, paradigms=words, name="xxa")
+    with pytest.raises(ValueError, match="refusing to prune"):
+        udlex.prune_bundle(here)
+
+
+@pytest.mark.parametrize("content", ["cats\tcat\n", ""])
 def test_native_builder_checks_manifest_hash_against_consumed_descriptor(
-    tmp_path: Path,
+    tmp_path: Path, content: str
 ) -> None:
     table = tmp_path / "xxx.tsv"
-    table.write_text("cats\tcat\n", encoding="utf-8")
+    table.write_text(content, encoding="utf-8")
     destination = tmp_path / "xx_integrity"
 
     with pytest.raises(ValueError, match="observed input"):
@@ -553,257 +865,61 @@ def test_native_builder_checks_manifest_hash_against_consumed_descriptor(
     assert not (destination / "current").exists()
 
 
-def test_imported_tables_allow_zwnj_but_reject_controls(tmp_path: Path) -> None:
-    table = tmp_path / "fas.tsv"
-    table.write_text("می\u200cروم\tرفتن\n", encoding="utf-8")
-    assert _normalized_rows(str(table)) == 1
+def test_published_files_are_as_readable_as_any_new_file(tmp_path: Path) -> None:
+    """Another account reads what this one published, as far as the umask lets it."""
+    table = tmp_path / "terms.tsv"
+    table.write_text("cats\tcat\ncategorically\tcategorical\n", encoding="utf-8")
+    udlex.build_lexicon(
+        str(tmp_path / "eng"),
+        train=None,
+        dev=None,
+        test=None,
+        paradigms=[("terms", str(table), False, False)],
+        name="eng",
+        language="English",
+        iso639_3="eng",
+    )
+    udlex.UserDictionary(tmp_path / "user", "eng").init(reason="readable")
 
-    table.write_bytes(b"bad\x00form\tlemma\n")
-    with pytest.raises(ValueError, match="control character"):
-        _normalized_rows(str(table))
+    modes = {path: path.stat().st_mode for path in tmp_path.rglob("*")}
+    files = {path for path in modes if path.is_file()}
+    assert {path for path in files if modes[path] != modes[table]} == set()
 
 
-def test_imported_table_refusals_keep_their_wording_and_line_numbers(
-    tmp_path: Path,
+def test_a_build_needs_only_the_disk_of_its_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The refusal wording and row numbers are a contract; a lone CR ends a row."""
-    table = tmp_path / "xxa.tsv"
-    cases = [
-        (b"cats\tcat", 1, "final row must end with a newline"),
-        (b"ants\tant\ncats\tcat", 2, "final row must end with a newline"),
-        (b"ants\tant\rcats\tcat\n", 1, "final row must end with a newline"),
-        (b"cats\n", 1, "expected non-empty form<TAB>lemma"),
-        (b"cats\t\n", 1, "expected non-empty form<TAB>lemma"),
-        (b"cats\tcat\tNOUN\n", 1, "expected non-empty form<TAB>lemma"),
-        ("cafés\tcafé\n".encode(), 1, "table text must be NFC-normalized"),
-        (b"cats\tca\x7ft\n", 1, "table contains a control character"),
-        (b"ants\tant\nants\tant\n", 2, "forms must be strictly sorted and unique"),
-        (b"cats\tcat\nants\tant\n", 2, "forms must be strictly sorted and unique"),
-        (b"cats\tca\xfft\n", 1, "table is not valid UTF-8"),
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "missing"))
+
+    _entity_lexicon(tmp_path / "eng")
+
+    assert (tmp_path / "eng" / "current").exists()
+
+
+def test_the_same_sources_always_give_the_same_generation(tmp_path: Path) -> None:
+    for parent in (tmp_path / "first", tmp_path / "second"):
+        parent.mkdir()
+        _entity_lexicon(parent / "eng")
+
+    names = {path.read_text(encoding="utf-8") for path in tmp_path.rglob("current")}
+    assert len(names) == 1
+
+
+def test_the_next_writer_clears_the_staging_of_killed_ones(tmp_path: Path) -> None:
+    lexicon = tmp_path / "eng"
+    _entity_lexicon(lexicon)
+    overrides = udlex.UserDictionary(tmp_path / "user", "eng")
+    overrides.init(reason="first")
+    abandoned = [
+        root / ".generations" / ".building-killed"
+        for root in (lexicon, tmp_path / "user" / "eng")
     ]
-    for payload, line, message in cases:
-        table.write_bytes(payload)
-        expected = re.escape(f"{table}:{line}: {message}")
-        with pytest.raises(ValueError, match=expected):
-            _normalized_rows(str(table))
+    for staging in abandoned:
+        staging.mkdir()
+        (staging / "exact.tsv").write_text("half a ta", encoding="utf-8")
 
-    # CRLF terminates a row, ordering is by form only, an empty table is valid.
-    table.write_bytes(b"ants\tzebra\r\ncats\tcat\n")
-    assert _normalized_rows(str(table)) == 2
-    table.write_bytes(b"")
-    assert _normalized_rows(str(table)) == 0
+    udlex.compile_bundle(lexicon)
+    overrides.set("cats", "cat", reason="second")
 
-
-@pytest.mark.parametrize(
-    ("row", "message"),
-    [
-        (b"ca\xfft\tcat\n", "invalid UTF-8"),
-        (b"ca\x01t\tcat\n", "TSV row contains a control character"),
-        (b"cats\rdogs\tdog\n", "TSV row contains a control character"),
-        (b"lonely\n", "expected at least two tab-separated columns"),
-        (b"#note\n", "expected at least two tab-separated columns"),
-        (b"# note\x01\n", "TSV row contains a control character"),
-        (b" \tcat\n", "the first two columns must not be whitespace-only"),
-        ("cats\t \n".encode(), "the first two columns must not be whitespace-only"),
-    ],
-)
-def test_native_source_table_rejects_malformed_bytes(row: bytes, message: str) -> None:
-    with pytest.raises(ValueError, match=re.escape(f"fixture.tsv:2: {message}")):
-        _source_table_batch(
-            b"cats\tcat\n" + row,
-            0,
-            "fixture.tsv",
-            1,
-            "eng",
-            None,
-            lemma_first=False,
-            normalized_unique=False,
-            require_newline=False,
-            at_eof=True,
-            max_line_bytes=64,
-            max_batch_rows=16,
-            max_batch_bytes=128,
-        )
-
-
-def test_native_script_compatibility_batch_matches_builder_policy() -> None:
-    assert _script_compatibility(
-        "ara",
-        [
-            ("cats", "cat"),
-            ("كَتَبُوا!", "كَتَب"),
-            ("għoxorَيْ", "عشر"),
-            ("Latinعربي", "Latinعربي"),
-            ("123", "456"),
-            ("\u0378a", "\u0378b"),
-            ("", "x"),
-        ],
-    ) == bytes([1, 1, 0, 1, 0, 0, 0])
-    assert _script_compatibility(
-        "jpn",
-        [("食べた", "食べる"), ("カタカナ", "かたかな"), ("Latin", "食")],
-    ) == bytes([1, 1, 0])
-    assert _script_compatibility("eng", [("カタカナ", "かたかな")]) == b"\x00"
-
-
-def test_native_script_compatibility_batch_is_bounded() -> None:
-    with pytest.raises(ValueError, match="three lowercase ASCII"):
-        _script_compatibility("AR", [])
-    with pytest.raises(ValueError, match="maximum is 4096"):
-        _script_compatibility("ara", cast("Any", [object()] * 4097))
-    with pytest.raises(ValueError, match="16777216 UTF-8 bytes"):
-        _script_compatibility(
-            "ara",
-            cast("Any", [("a" * (16 * 1024 * 1024 + 1), ""), object()]),
-        )
-
-
-def test_native_locale_lower_matches_runtime_casing_and_is_bounded() -> None:
-    assert _locale_lower("tur", ["İSTANBUL", "IRMAK"]) == ["istanbul", "ırmak"]
-    assert _locale_lower("lit", ["I\u0301"])[0] == "i\u0307\u0301"
-    with pytest.raises(ValueError, match="three lowercase ASCII"):
-        _locale_lower("TR", [])
-    with pytest.raises(ValueError, match="maximum is 4096"):
-        _locale_lower("tur", cast("Any", ["a"] * 4097))
-    with pytest.raises(ValueError, match="16777216 UTF-8 bytes"):
-        _locale_lower("tur", ["a" * (16 * 1024 * 1024 + 1)])
-
-
-_TRANSACTION = "f" * 32
-
-
-def _install_journal(
-    destination: Path, target: str, *, backup_of: str | None = None, existed: bool
-) -> None:
-    """Leave a `prepared` install journal for one target, as a crash would."""
-    atomic_write_text(
-        destination / INSTALL_JOURNAL,
-        json.dumps(
-            {
-                "schema": "udlex-install/v1",
-                "phase": "prepared",
-                "manifest_existed": existed,
-                "manifest_backup": f".udlex-manifest-backup-{_TRANSACTION}",
-                "targets": [
-                    {
-                        "name": target,
-                        "backup": f".udlex-config-backup-{_TRANSACTION}-"
-                        f"{backup_of or target}",
-                        "existed": existed,
-                    }
-                ],
-            }
-        ),
-    )
-
-
-def test_prepared_crash_journal_recovers_before_catalogue_read(
-    tmp_path: Path, write_lexicon: Callable[..., None]
-) -> None:
-    destination = tmp_path / "bundle"
-    original = destination / "xx_one"
-    write_lexicon(
-        original,
-        name="xx_one",
-        iso639_3="xxa",
-        language="Old",
-        forms={"cats": "cat"},
-    )
-    generation = (original / "current").read_text(encoding="utf-8").strip()
-    old_manifest = (
-        json.dumps(
-            {
-                "format_version": udlex.FORMAT_VERSION,
-                "lexicons": [
-                    {"iso639_3": "xxa", "config": "xx_one", "generation": generation}
-                ],
-            },
-            separators=(",", ":"),
-        )
-        + "\n"
-    )
-    atomic_write_text(destination / "manifest.json", old_manifest)
-    atomic_write_text(
-        destination / f".udlex-manifest-backup-{_TRANSACTION}", old_manifest
-    )
-    original.replace(destination / f".udlex-config-backup-{_TRANSACTION}-xx_one")
-    atomic_write_text(destination / "manifest.json", "{}\n")
-    _install_journal(destination, "xx_one", existed=True)
-
-    recover_bundle_transactions(destination)
-
-    assert udlex.load(destination, "xxa").lemma("cats") == "cat"
-    assert (destination / "manifest.json").read_text() == old_manifest
-    assert not (destination / INSTALL_JOURNAL).exists()
-
-
-@pytest.mark.parametrize(
-    ("target", "backup_of", "message"),
-    [
-        ("manifest.json", None, "target"),
-        (".udlex.lock", None, "target"),
-        ("../escape", None, "target"),
-        ("xx_one", "yy_other", "backup"),
-    ],
-)
-def test_install_recovery_rejects_unsafe_or_unbound_targets(
-    tmp_path: Path, target: str, backup_of: str | None, message: str
-) -> None:
-    destination = tmp_path / "bundle"
-    destination.mkdir()
-    _install_journal(destination, target, backup_of=backup_of, existed=False)
-    with pytest.raises(OSError, match=message):
-        recover_bundle_transactions(destination)
-
-
-@pytest.mark.parametrize("with_backup", [False, True])
-def test_install_recovery_rejects_linked_manifest_parent_before_any_mutation(
-    tmp_path: Path, with_backup: bool
-) -> None:
-    destination = tmp_path / "bundle"
-    destination.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    victim = outside / "udlex_dict_aaa.json"
-    victim.write_text("outside data")
-    (destination / ".manifests").symlink_to(outside, target_is_directory=True)
-    earlier = destination / "aa_one"
-    earlier.mkdir()
-    (earlier / "keep").write_text("earlier target must survive")
-    backup_name = f".udlex-wheel-backup-{_TRANSACTION}-udlex_dict_aaa.json"
-    backup = destination / backup_name
-    if with_backup:
-        backup.write_text("replacement")
-    journal = destination / INSTALL_JOURNAL
-    atomic_write_text(
-        journal,
-        json.dumps(
-            {
-                "schema": "udlex-install/v2",
-                "phase": "prepared",
-                "manifest_existed": False,
-                "manifest_backup": f".udlex-manifest-backup-{_TRANSACTION}",
-                "targets": [
-                    {
-                        "name": "aa_one",
-                        "backup": f".udlex-config-backup-{_TRANSACTION}-aa_one",
-                        "existed": False,
-                    },
-                    {
-                        "name": ".manifests/udlex_dict_aaa.json",
-                        "backup": backup_name,
-                        "existed": with_backup,
-                    },
-                ],
-            }
-        ),
-    )
-
-    with pytest.raises(OSError, match="unsafe install transaction parent"):
-        udlex.supported_languages(destination)
-
-    assert victim.read_text() == "outside data"
-    assert (earlier / "keep").read_text() == "earlier target must survive"
-    assert journal.is_file()
-    if with_backup:
-        assert backup.read_text() == "replacement"
+    kept = {path.name for staging in abandoned for path in staging.parent.iterdir()}
+    assert not {name for name in kept if name.startswith(".")}

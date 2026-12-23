@@ -6,9 +6,10 @@
 uv add udlex
 ```
 
-Python 3.11 or newer. Wheels exist for Linux (x86_64, aarch64), macOS (arm64,
-x86_64) and Windows (x86_64); elsewhere uv builds the package from source, which
-needs a Rust toolchain.
+Python 3.11 or newer. Wheels exist for Linux with glibc 2.28 or later (x86_64,
+aarch64), macOS (arm64, x86_64) and Windows (x86_64). Elsewhere, for example on
+older Linux and Alpine, uv builds the package from source, which needs Rust 1.89
+or newer.
 
 ## 2. Install a dictionary
 
@@ -48,7 +49,10 @@ print(lexicon.lemmatize(["Мама", "мыла", "раму"]))
 
 `load` is the expensive step: it opens memory-mapped tables. Do it once per
 process and share the object; a loaded lexicon is immutable and safe to use
-from several threads.
+from several threads. It cannot be pickled: a worker process
+(`multiprocessing`, joblib) loads its own. Installing another version meanwhile
+is safe; writing into the files of a loaded one, or truncating them, can crash
+the process.
 
 The input is a list of tokens; udlex does not tokenize. The first token of a
 call counts as sentence-initial, which matters only for capitalised tokens: it
@@ -61,8 +65,8 @@ starts = [True, False, False, False, True, False, False]
 lemmas = lexicon.lemmatize(tokens, sentence_initial=starts)
 ```
 
-or give a list of sentences to `lemmatize_many`, which releases the GIL once
-for the whole batch.
+or give a list of sentences to `lemmatize_many`, which releases the GIL while
+it looks up some 16,000 tokens at a time.
 
 To see where a lemma came from, ask for `info=True`:
 
@@ -78,9 +82,9 @@ the token came back unchanged. To never guess, load with `use_rules=False`.
 ## 4. From the shell
 
 ```sh
-udlex languages                  # installed dictionaries, with accuracy
-udlex lemma rus Мама мыла раму   # one lemma per line
-echo мыла | udlex lemma -q --json rus
+uv run udlex languages                  # installed dictionaries, with accuracy
+uv run udlex lemma rus Мама мыла раму   # one lemma per line
+echo мыла | uv run udlex lemma -q --json rus
 ```
 
 `lemma` reads tokens from standard input, one per line, when none are given.
@@ -89,10 +93,10 @@ source of each lemma.
 
 ## Where dictionaries are found
 
-`udlex.load("<iso>")` and the command line look in this order:
+`udlex.load("<iso>")` and the command line read one place, the first that applies:
 
 1. the directory in `UDLEX_BUNDLE`, if set;
-2. every installed dictionary wheel (the `udlex_bundle` namespace package);
+2. the installed dictionary wheels (the `udlex_bundle` namespace package), if any;
 3. `./bundle`.
 
 `udlex.load(directory, "<iso>")` and `udlex --bundle directory` open one

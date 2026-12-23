@@ -1,28 +1,14 @@
-//! Strict corpus decoding, flattening, and train-only calibration splits.
+//! Strict corpus decoding and flattening.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
 
 use super::context_keys::Observations;
 use super::input::for_each_line;
 use super::{Error, Result};
 use crate::lexicon::FileIntegrity;
-use crate::train::{Graded, Pair};
-
-/// Small sources do not contain enough independent forms for a stable
-/// train-only selection signal.
-const MIN_CV_FORMS: usize = 256;
-/// Avoid cloning multi-million-row dictionaries just to calibrate a build.
-const MAX_CV_PAIRS: usize = 2_000_000;
-/// One of eight stable hash buckets becomes the train-only holdout.
-const CV_BUCKETS: u8 = 8;
-/// The same count as a width, for the arithmetic below.
-const CV_BUCKET_COUNT: usize = CV_BUCKETS as usize;
-/// Fewest holdout forms worth splitting for: an eighth of the floor, halved.
-const MIN_HELD_OUT_FORMS: usize = MIN_CV_FORMS / CV_BUCKET_COUNT / 2;
+use crate::train::{Graded, Pair, validate_key, validate_string};
 
 /// One corpus sentence, as a line of the project's JSONL spells it.
 ///
@@ -51,9 +37,9 @@ const UNANNOTATED: &str = "_";
 /// Universal Dependencies marks a deliberately unannotated lemma with an
 /// underscore; such positions must count neither for nor against anyone. The
 /// underscore is only a marker when the form itself is not an underscore —
-/// the token `_` legitimately has the lemma `_`.
+/// the token `_` legitimately has the lemma `_`. An empty lemma is absent too.
 pub(super) fn scorable(form: &str, lemma: &str) -> bool {
-    !(lemma == UNANNOTATED && form != UNANNOTATED)
+    !lemma.is_empty() && (lemma != UNANNOTATED || form == UNANNOTATED)
 }
 
 /// Source-specific missing annotations, not words to ban from dictionaries.
@@ -64,15 +50,14 @@ pub(super) fn scorable(form: &str, lemma: &str) -> bool {
 /// Match the exact treebank identifier and spelling, without a UPOS condition:
 /// Naija-NSC's `X`, for example, also occurs under DET/INTJ/NUM. Merged corpora
 /// without per-sentence provenance cannot inherit a component's convention.
-/// `None` retains generic absent/underscore handling without source conventions.
-pub fn training_annotation_allowed(config: Option<&str>, form: &str, lemma: Option<&str>) -> bool {
+fn training_annotation_allowed(config: &str, form: &str, lemma: Option<&str>) -> bool {
     let Some(lemma) = lemma else {
         return false;
     };
     if form.is_empty() || !scorable(form, lemma) {
         return false;
     }
-    let markers: &[&str] = match config.unwrap_or_default() {
+    let markers: &[&str] = match config {
         "de_hdt" => &["unknown", "-", "NULL"],
         "pcm_nsc" | "qaf_arabizi" | "say_autogramm" => &["X"],
         "cu_proiel" | "sk_snk" => &["?"],
@@ -89,10 +74,30 @@ fn mask_training_placeholders(sentence: &mut Line, config: &str) {
         return;
     };
     for (form, lemma) in sentence.tokens.iter().zip(lemmas) {
-        if !training_annotation_allowed(Some(config), form, lemma.as_deref()) {
+        if !training_annotation_allowed(config, form, lemma.as_deref()) {
             *lemma = None;
         }
     }
+}
+
+/// Refuses a word that no table can hold while its corpus line is still known.
+///
+/// The line breaks spaCy keeps as tokens are no words. They are left out, and
+/// a reader returns them unchanged anyway.
+fn check_storable(sentence: &mut Line) -> std::io::Result<()> {
+    let lemmas = sentence.lemmas.iter_mut().flatten();
+    for (form, lemma) in sentence.tokens.iter().zip(lemmas) {
+        let Some(text) = lemma.as_deref() else {
+            continue;
+        };
+        let storable = validate_key(form).and_then(|()| validate_string(text));
+        if storable.is_err() && form.trim().is_empty() {
+            *lemma = None;
+        } else {
+            storable?;
+        }
+    }
+    Ok(())
 }
 
 /// Streams validated JSONL sentences to one consumer, skipping blank lines.
@@ -131,6 +136,11 @@ fn for_each_sentence(
         }
         if let Some(config) = training_config {
             mask_training_placeholders(&mut parsed, config);
+            check_storable(&mut parsed).map_err(|refusal| Error::Json {
+                path: path.to_owned(),
+                line: line_number,
+                source: serde::de::Error::custom(refusal),
+            })?;
         }
         visit(parsed);
         Ok(())
@@ -275,56 +285,4 @@ pub(super) fn forms_of(sentences: &[Line]) -> impl Iterator<Item = &str> {
         .flat_map(|sentence| sentence.tokens.iter())
         .filter(|form| !form.is_empty())
         .map(String::as_str)
-}
-
-/// Borrows surface forms from an already flattened calibration split.
-pub(super) fn forms_of_graded(rows: &[Graded]) -> impl Iterator<Item = &str> {
-    rows.iter().map(|row| row.form.as_str())
-}
-
-/// A deterministic form-disjoint holdout made solely from the training signal.
-///
-/// All observations for the same surface form stay on one side, so repeated
-/// corpus tokens cannot leak an exact lookup into their own evaluation. The
-/// final build still refits on the original full training vector.
-pub(super) fn train_cv_split(training: &[Pair]) -> Option<(Vec<Pair>, Vec<Graded>)> {
-    if training.len() < MIN_CV_FORMS || training.len() > MAX_CV_PAIRS {
-        return None;
-    }
-    let unique: HashSet<&str> = training.iter().map(|pair| pair.form.as_str()).collect();
-    if unique.len() < MIN_CV_FORMS {
-        return None;
-    }
-    let held_out_forms: HashSet<&str> = unique
-        .iter()
-        .copied()
-        .filter(|form| {
-            Sha256::digest(form.as_bytes())
-                .first()
-                .copied()
-                .unwrap_or_default()
-                % CV_BUCKETS
-                == 0
-        })
-        .collect();
-    let retained_forms = unique.len().saturating_sub(held_out_forms.len());
-    if held_out_forms.len() < MIN_HELD_OUT_FORMS || retained_forms < MIN_CV_FORMS / 2 {
-        return None;
-    }
-
-    let mut retained =
-        Vec::with_capacity(training.len().saturating_mul(CV_BUCKET_COUNT - 1) / CV_BUCKET_COUNT);
-    let mut held_out = Vec::new();
-    for pair in training {
-        if held_out_forms.contains(pair.form.as_str()) {
-            held_out.push(Graded {
-                form: pair.form.clone(),
-                lemma: Some(pair.lemma.clone()),
-                sentence_initial: pair.sentence_initial,
-            });
-        } else {
-            retained.push(pair.clone());
-        }
-    }
-    Some((retained, held_out))
 }

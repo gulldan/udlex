@@ -1,91 +1,89 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::CStr;
-use std::hash::BuildHasherDefault;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use pyo3::exceptions::{PyDeprecationWarning, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
 use pyo3::sync::{MutexExt, PyOnceLock};
-use pyo3::types::{PyList, PySequence, PyString};
+use pyo3::types::{PyList, PySequence, PyString, PyTuple};
 
-use crate::lexicon::table::AddressHasher;
 use crate::lexicon::{self, RuntimeLexicon};
-use crate::probe::Options;
+use crate::probe::{Answer, Options};
 
 #[path = "runtime/config.rs"]
 mod config;
 
-use super::support::to_py;
+use super::support::{interpreter_id, to_py};
 use config::RuntimeConfig;
 
 /// One lemma together with the stage that produced it.
 #[pyclass(module = "udlex", frozen)]
 #[derive(Debug)]
 pub struct LemmaInfo {
-    lemma: String,
+    /// Produced lemma text.
+    #[pyo3(get)]
+    lemma: Py<PyString>,
     source: crate::Source,
 }
 
 impl LemmaInfo {
-    fn from_answer(answer: crate::probe::Answer<'_>) -> Self {
-        Self {
-            source: answer.source,
-            lemma: answer.lemma.into_owned(),
-        }
+    /// Keeps a plain string. One of a subclass may hold this answer in turn,
+    /// a cycle that the garbage collector cannot see from here.
+    fn new(lemma: Bound<'_, PyString>, source: crate::Source) -> PyResult<Self> {
+        let lemma = if lemma.is_exact_instance_of::<PyString>() {
+            lemma
+        } else {
+            PyString::new(lemma.py(), lemma.to_str()?)
+        };
+        let lemma = lemma.unbind();
+        Ok(Self { lemma, source })
     }
 }
 
 #[pymethods]
 impl LemmaInfo {
-    /// Produced lemma text.
-    #[getter]
-    fn lemma(&self) -> &str {
-        &self.lemma
-    }
-
-    /// The typed final stage, cached once per interpreter.
+    /// The typed final stage. The members are cached for the interpreter that
+    /// asks first; another one in the process has an enum of its own.
     #[getter]
     fn source(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        static MEMBERS: PyOnceLock<Vec<Py<PyAny>>> = PyOnceLock::new();
-        let members = MEMBERS.get_or_try_init(py, || {
+        static MEMBERS: PyOnceLock<(i64, Vec<Py<PyAny>>)> = PyOnceLock::new();
+        let member = |source: crate::Source| {
             let class = py.import("udlex._provenance")?.getattr("Source")?;
-            crate::Source::ALL
-                .iter()
-                .map(|source| class.call1((source.name(),)).map(Bound::unbind))
-                .collect::<PyResult<Vec<_>>>()
+            class.call1((source.name(),)).map(Bound::unbind)
+        };
+        let interpreter = interpreter_id(py);
+        let (owner, members) = MEMBERS.get_or_try_init(py, || {
+            let members = crate::Source::ALL.into_iter().map(member);
+            Ok::<_, PyErr>((interpreter, members.collect::<PyResult<_>>()?))
         })?;
+        if *owner != interpreter {
+            return member(self.source);
+        }
         members
             .get(usize::from(self.source.code()))
             .map(|member| member.clone_ref(py))
             .ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("unknown source code"))
     }
 
-    fn __repr__(&self) -> String {
-        format!(
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!(
             "LemmaInfo(lemma={:?}, source=Source.{})",
-            self.lemma,
+            self.lemma.to_str(py)?,
             self.source.member_name()
-        )
+        ))
     }
 }
 
 #[cfg(test)]
 #[path = "runtime/tests.rs"]
 mod tests;
-
-/// Authenticates the deferred entity table before a probe that can reach it.
-///
-/// Hashing runs detached; failures propagate instead of becoming identity answers.
-fn ensure_entities(py: Python<'_>, inner: &RuntimeLexicon) -> PyResult<()> {
-    if inner.entities_ready() {
-        return Ok(());
-    }
-    py.detach(|| inner.ensure_entities())
-        .map_err(|error| to_py(&error))
-}
 
 /// Validates an optional per-token mask.
 fn validate_mask<T>(name: &str, mask: Option<&[T]>, tokens: usize) -> PyResult<()> {
@@ -96,54 +94,6 @@ fn validate_mask<T>(name: &str, mask: Option<&[T]>, tokens: usize) -> PyResult<(
             "{name} has {} items, expected {tokens}",
             mask.len()
         )));
-    }
-    Ok(())
-}
-
-/// Whether any effective per-token profile can reach entity vocabulary.
-fn batch_needs_entities(
-    configured: Options,
-    tokens: usize,
-    protected: Option<&[bool]>,
-    entities: Option<&[bool]>,
-) -> bool {
-    if tokens == 0 || configured.protected {
-        return false;
-    }
-    if configured.use_entities {
-        return protected.is_none_or(|mask| mask.iter().any(|protected| !protected));
-    }
-    let Some(entities) = entities else {
-        // `use_entities_lower` belongs to the explicit entity profile and is
-        // cleared by `Options::for_call` on every ordinary row.
-        return false;
-    };
-    protected.map_or_else(
-        || entities.contains(&true),
-        |protected| {
-            entities
-                .iter()
-                .zip(protected)
-                .any(|(entity, protected)| *entity && !protected)
-        },
-    )
-}
-
-/// Validates the shared batch contract and opens deferred entity data once.
-fn prepare_batch(
-    py: Python<'_>,
-    inner: &RuntimeLexicon,
-    configured: Options,
-    tokens: usize,
-    sentence_initial: Option<&[bool]>,
-    protected: Option<&[bool]>,
-    entities: Option<&[bool]>,
-) -> PyResult<()> {
-    validate_mask("sentence_initial", sentence_initial, tokens)?;
-    validate_mask("protected", protected, tokens)?;
-    validate_mask("entities", entities, tokens)?;
-    if batch_needs_entities(configured, tokens, protected, entities) {
-        ensure_entities(py, inner)?;
     }
     Ok(())
 }
@@ -172,8 +122,18 @@ fn batch_call_options(
 /// Per-row masks of one batch: sentence boundaries, protection, entity profile.
 type Masks<'a> = (Option<&'a [bool]>, Option<&'a [bool]>, Option<&'a [bool]>);
 
+/// Validates the shared batch contract.
+fn validate_masks(
+    tokens: usize,
+    (sentence_initial, protected, entities): Masks<'_>,
+) -> PyResult<()> {
+    validate_mask("sentence_initial", sentence_initial, tokens)?;
+    validate_mask("protected", protected, tokens)?;
+    validate_mask("entities", entities, tokens)
+}
+
 /// A half-open token interval and its optional inter-token text.
-type TokenSpan<'a> = (usize, Option<usize>, Option<&'a [PyBackedStr]>);
+type TokenSpan<'a> = (isize, Option<isize>, Option<&'a [PyBackedStr]>);
 
 /// Warn once per deprecated name to keep warnings out of per-token loops.
 fn deprecated(py: Python<'_>, warned: &AtomicBool, message: &CStr) -> PyResult<()> {
@@ -183,24 +143,103 @@ fn deprecated(py: Python<'_>, warned: &AtomicBool, message: &CStr) -> PyResult<(
     PyErr::warn(py, &py.get_type::<PyDeprecationWarning>(), message, 1)
 }
 
-/// Extracts a token list, refusing the one mistake extraction would garble.
-fn tokens_of(tokens: &Bound<'_, PyAny>, method: &str) -> PyResult<Vec<PyBackedStr>> {
+/// Takes a token list into a tuple, which keeps every token alive while its text
+/// is read, and refuses the one mistake that would pass for a list.
+fn tokens_of<'py>(tokens: &Bound<'py, PyAny>, method: &str) -> PyResult<Bound<'py, PyTuple>> {
     if tokens.is_instance_of::<PyString>() {
         return Err(PyTypeError::new_err(format!(
             "{method}() takes a list of tokens, not a str: split the text into \
              tokens first, or call lemma() for one word"
         )));
     }
-    // A list is walked by index, into one allocation: collecting a `Result`
-    // iterator drops the size hint and reallocates its way up.
-    if let Ok(list) = tokens.cast::<PyList>() {
-        let mut out = Vec::with_capacity(list.len());
-        for item in list.iter() {
-            out.push(item.extract()?);
-        }
-        return Ok(out);
+    if let Ok(sequence) = tokens.cast::<PySequence>() {
+        return sequence.to_tuple();
     }
-    tokens.extract()
+    // An array or a table column is not a `collections.abc.Sequence`. Its own
+    // method takes the texts out several times faster than iteration.
+    for method in ["tolist", "to_list"] {
+        if let Some(texts) = tokens.getattr_opt(method)?
+            && let Ok(list) = texts.call0()?.cast_into::<PyList>()
+        {
+            return Ok(list.to_tuple());
+        }
+    }
+    PyTuple::new(tokens.py(), tokens.extract::<Vec<Bound<'_, PyAny>>>()?)
+}
+
+/// The text of every token in `rows`.
+fn texts_of<'a>(tokens: &'a Bound<'_, PyTuple>, rows: Range<usize>) -> PyResult<Vec<&'a str>> {
+    let mut texts = Vec::with_capacity(rows.len());
+    for row in rows {
+        texts.push(tokens.get_borrowed_item(row)?.extract()?);
+    }
+    Ok(texts)
+}
+
+/// Hashes an address with one multiply; addresses are not adversarial.
+#[derive(Default)]
+struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        let mixed = (self.0 ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = mixed ^ (mixed >> 32);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+}
+
+/// Shorter batches keep the interpreter: handing it over takes longer than their
+/// lookup, and threads that do so at every call hold each other up.
+const DETACH_FROM: usize = 128;
+
+/// A longer batch is answered piece by piece: a token is read, looked up and
+/// answered while the processor still has it in its cache.
+const PIECE: usize = 1 << 14;
+
+/// How long a thread that runs Python keeps the interpreter from one that asks for it.
+const TURN: Duration = Duration::from_millis(5);
+
+/// The pieces that a batch answers before it gives the interpreter away again.
+#[derive(Default)]
+struct Kept {
+    pieces: usize,
+    left: usize,
+}
+
+/// Runs a lookup of a batch, beside other threads when it is long. Beside a thread that
+/// runs Python the batch waits a turn after every piece, so with each such wait
+/// it keeps the interpreter for twice as many pieces.
+fn look_up<T: Send>(
+    py: Python<'_>,
+    tokens: usize,
+    kept: &mut Kept,
+    lookup: impl FnOnce() -> T + Send,
+) -> T {
+    if tokens < DETACH_FROM || kept.left > 0 {
+        kept.left = kept.left.saturating_sub(1);
+        return lookup();
+    }
+    let (found, done) = py.detach(|| (lookup(), Instant::now()));
+    kept.pieces = if done.elapsed() < TURN {
+        0
+    } else {
+        kept.pieces.saturating_mul(2).clamp(1, 8)
+    };
+    kept.left = kept.pieces;
+    found
 }
 
 /// Python strings of the lemmas a table answered, keyed by their address in
@@ -232,7 +271,9 @@ impl std::fmt::Debug for LemmaStrings {
     }
 }
 
-/// The cache, locked on first need so unchanged answers never take it.
+/// The cache, locked on first need so unchanged answers never take it. Nobody
+/// makes a container while holding it: Python 3.11 then runs finalizers, which
+/// may ask the same lexicon.
 type Strings<'a> = Option<MutexGuard<'a, LemmaStrings>>;
 
 /// Whether answers share one cached string per lemma. Under a GIL the cache
@@ -269,12 +310,22 @@ fn joined_span(parts: &[PyBackedStr], separators: Option<&[PyBackedStr]>) -> PyR
         }
         surface.push_str(part);
     }
-    if surface.is_empty() {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "span surface is empty",
-        ));
-    }
+    crate::split_surface(&surface)
+        .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
     Ok(surface)
+}
+
+/// The lemma alone, or together with the stage that produced it.
+fn lemma_or_info(
+    lemma: Bound<'_, PyString>,
+    source: crate::Source,
+    info: bool,
+) -> PyResult<Bound<'_, PyAny>> {
+    if !info {
+        return Ok(lemma.into_any());
+    }
+    let py = lemma.py();
+    Ok(Bound::new(py, LemmaInfo::new(lemma, source)?)?.into_any())
 }
 
 /// A compiled lexicon, loaded once and queried many times.
@@ -290,20 +341,16 @@ pub struct Lexicon {
 }
 
 impl Lexicon {
-    /// The Python string for one answer: the token's own object when the
-    /// lemma equals it, a shared string for a table entry, a fresh one else.
+    /// The Python string for an answer that differs from its token: a shared
+    /// string for a table entry, a fresh one else.
     #[expect(clippy::ptr_arg, reason = "borrowed or owned decides whether the address is a key")]
     fn lemma_object<'a, 'py>(
         &'a self,
         py: Python<'py>,
         strings: &mut Strings<'a>,
-        token: &Bound<'py, PyString>,
         surface: &str,
         lemma: &Cow<'_, str>,
     ) -> Bound<'py, PyString> {
-        if lemma.as_bytes() == surface.as_bytes() {
-            return token.clone();
-        }
         // A borrowed answer is a table entry; a slice of the token is not
         // produced today and would be the one unstable address, so it is
         // decoded rather than keyed.
@@ -329,46 +376,33 @@ impl Lexicon {
         py: Python<'py>,
         object: &Bound<'py, PyString>,
         surface: &str,
-        answer: crate::probe::Answer<'_>,
+        answer: &Answer<'_>,
         info: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        if info {
-            return Ok(Bound::new(py, LemmaInfo::from_answer(answer))?.into_any());
-        }
-        Ok(self
-            .lemma_object(py, &mut None, object, surface, &answer.lemma)
-            .into_any())
+        let lemma = if answer.lemma == surface {
+            object.clone()
+        } else {
+            self.lemma_object(py, &mut None, surface, &answer.lemma)
+        };
+        lemma_or_info(lemma, answer.source, info)
     }
 
-    fn token_options(&self, py: Python<'_>, protected: bool, entity: bool) -> PyResult<Options> {
-        let options = self.options.for_call(protected, entity);
-        if !options.protected && (options.use_entities || options.use_entities_lower) {
-            ensure_entities(py, &self.inner)?;
-        }
-        Ok(options)
-    }
-
-    fn span_options(&self, py: Python<'_>, protected: bool) -> PyResult<Options> {
+    const fn span_options(&self, protected: bool) -> Options {
         let mut options = self.options;
         options.use_entities_lower = self.span_lower;
         options.protected |= protected;
-        if !options.protected {
-            ensure_entities(py, &self.inner)?;
-        }
-        Ok(options)
+        options
     }
 
     fn probe_text_span<'a>(
         &'a self,
-        py: Python<'_>,
         text: &'a str,
         sentence_initial: bool,
         protected: bool,
-    ) -> PyResult<crate::probe::Answer<'a>> {
-        // Validate caller input before authenticating deferred entity data.
+    ) -> PyResult<Answer<'a>> {
         let (tokens, gaps) = crate::split_surface(text)
             .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
-        let options = self.span_options(py, protected)?;
+        let options = self.span_options(protected);
         let separators = (!gaps.is_empty()).then_some(gaps.as_slice());
         Ok(self
             .inner
@@ -392,17 +426,20 @@ impl Lexicon {
         }
         let sequence = tokens.cast::<PySequence>()?;
         let count = sequence.len()?;
-        let end = end.unwrap_or(count);
-        if start >= end || end > count {
+        // A negative bound becomes one that no list reaches.
+        let first = usize::try_from(start).unwrap_or(usize::MAX);
+        let last = end.map_or(count, |end| usize::try_from(end).unwrap_or(usize::MAX));
+        if first >= last || last > count {
+            let end = end.map_or_else(|| count.to_string(), |end| end.to_string());
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
                 "span [{start}, {end}) is empty or out of bounds for {count} tokens"
             )));
         }
-        let tokens = (start..end)
+        let tokens = (first..last)
             .map(|index| sequence.get_item(index)?.extract::<PyBackedStr>())
             .collect::<PyResult<Vec<_>>>()?;
         let surface = joined_span(&tokens, separators)?;
-        let options = self.span_options(py, protected)?;
+        let options = self.span_options(protected);
         let answer = if tokens.len() == 1 {
             self.inner
                 .lemma_span_with_info(&surface, &[], None, sentence_initial, options)
@@ -418,92 +455,143 @@ impl Lexicon {
                 options,
             )
         };
-        Ok(if info {
-            Bound::new(py, LemmaInfo::from_answer(answer))?.into_any()
-        } else {
-            PyString::new(py, &answer.lemma).into_any()
-        })
+        lemma_or_info(PyString::new(py, &answer.lemma), answer.source, info)
     }
 
-    /// Probes detached, borrowing table hits until Python strings are needed.
-    fn lemmatize_plain<'py>(
-        &self,
-        py: Python<'py>,
-        tokens: &[PyBackedStr],
-        (sentence_initial, protected, entities): Masks<'_>,
+    /// A copy of the tokens with every changed lemma put in its place.
+    fn lemma_list<'a, 'py>(
+        &'a self,
+        tokens: &Bound<'py, PyTuple>,
+        answers: impl Iterator<Item = (&'a str, &'a Cow<'a, str>)>,
     ) -> PyResult<Bound<'py, PyList>> {
-        prepare_batch(
-            py,
-            &self.inner,
-            self.options,
-            tokens.len(),
-            sentence_initial,
-            protected,
-            entities,
-        )?;
-        // Resolve the casing convention once per batch.
-        let stamped = self.inner.base().surface_case();
-        let lemmas: Vec<Cow<'_, str>> = py.detach(|| {
-            tokens
-                .iter()
-                .enumerate()
-                .map(|(index, token)| {
-                    let (initial, options) =
-                        batch_call_options(self.options, index, sentence_initial, protected, entities);
-                    if stamped {
-                        self.inner.lemma_with_recased(token, initial, options)
-                    } else {
-                        self.inner.lemma_with_plain(token, initial, options)
-                    }
-                })
-                .collect()
-        });
-        let mut strings = None;
-        PyList::new(
-            py,
-            lemmas.iter().zip(tokens).map(|(lemma, token)| {
-                self.lemma_object(py, &mut strings, token.as_py_str().bind(py), token, lemma)
-            }),
-        )
+        let lemmas = tokens.to_list();
+        self.put_lemmas(&lemmas, 0, answers)?;
+        Ok(lemmas)
     }
 
-    /// The same batch keeping one `LemmaInfo` per row; each token is probed once.
-    fn lemmatize_info_rows(
-        &self,
+    /// Puts every changed lemma in its place, the first answer being row `first`.
+    fn put_lemmas<'a>(
+        &'a self,
+        lemmas: &Bound<'_, PyList>,
+        first: usize,
+        answers: impl Iterator<Item = (&'a str, &'a Cow<'a, str>)>,
+    ) -> PyResult<()> {
+        let mut strings = None;
+        for (index, (token, lemma)) in (first..).zip(answers) {
+            if lemma != token {
+                let lemma = self.lemma_object(lemmas.py(), &mut strings, token, lemma);
+                lemmas.set_item(index, lemma)?;
+            }
+        }
+        drop(strings);
+        Ok(())
+    }
+
+    /// One `LemmaInfo` per token, holding the string `lemma_list` would give.
+    fn info_list<'a, 'py>(
+        &'a self,
+        tokens: &Bound<'py, PyTuple>,
+        answers: impl Iterator<Item = (&'a str, &'a Answer<'a>)>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let py = tokens.py();
+        let mut strings = None;
+        let mut infos = Vec::with_capacity(tokens.len());
+        for (object, (token, answer)) in tokens.iter().zip(answers) {
+            let lemma = if answer.lemma == token {
+                object.cast_into::<PyString>()?
+            } else {
+                self.lemma_object(py, &mut strings, token, &answer.lemma)
+            };
+            infos.push(LemmaInfo::new(lemma, answer.source)?);
+        }
+        drop(strings);
+        PyList::new(py, infos)
+    }
+
+    /// Looks tokens up, borrowing table hits until Python strings are needed. The
+    /// masks are those of the whole batch, where the tokens begin at row `first`.
+    fn lemmas_of<'a>(
+        &'a self,
         py: Python<'_>,
-        tokens: &[PyBackedStr],
+        tokens: &[&'a str],
+        first: usize,
         (sentence_initial, protected, entities): Masks<'_>,
-    ) -> PyResult<Vec<LemmaInfo>> {
-        prepare_batch(
-            py,
-            &self.inner,
-            self.options,
-            tokens.len(),
-            sentence_initial,
-            protected,
-            entities,
-        )?;
-        let infos: Vec<LemmaInfo> = py.detach(|| {
+        kept: &mut Kept,
+    ) -> Vec<Cow<'a, str>> {
+        // Without a mask only the first row of the whole batch opens a sentence.
+        let sentence_initial = sentence_initial.or_else(|| (first > 0).then_some(&[]));
+        let [sentence_initial, protected, entities] = [sentence_initial, protected, entities]
+            .map(|mask| mask.map(|mask| mask.get(first..).unwrap_or_default()));
+        let row =
+            |index| batch_call_options(self.options, index, sentence_initial, protected, entities);
+        look_up(py, tokens.len(), kept, || self.inner.lemmatize_with(tokens, row))
+    }
+
+    /// The same batch with the stage of every answer; each token is probed once.
+    fn answers_of<'a>(
+        &'a self,
+        py: Python<'_>,
+        tokens: &[&'a str],
+        (sentence_initial, protected, entities): Masks<'_>,
+        kept: &mut Kept,
+    ) -> PyResult<Vec<Answer<'a>>> {
+        validate_masks(tokens.len(), (sentence_initial, protected, entities))?;
+        Ok(look_up(py, tokens.len(), kept, || {
             tokens
                 .iter()
                 .enumerate()
                 .map(|(index, token)| {
                     let (initial, options) =
                         batch_call_options(self.options, index, sentence_initial, protected, entities);
-                    LemmaInfo::from_answer(self.inner.lemma_with_info(token, initial, options))
+                    self.inner.lemma_with_info(token, initial, options)
                 })
                 .collect()
-        });
-        Ok(infos)
+        }))
     }
 
     fn lemmatize_info<'py>(
         &self,
         py: Python<'py>,
-        tokens: &[PyBackedStr],
+        tokens: &Bound<'py, PyTuple>,
         masks: Masks<'_>,
     ) -> PyResult<Bound<'py, PyList>> {
-        PyList::new(py, self.lemmatize_info_rows(py, tokens, masks)?)
+        let texts = texts_of(tokens, 0..tokens.len())?;
+        let answers = self.answers_of(py, &texts, masks, &mut Kept::default())?;
+        self.info_list(tokens, texts.iter().copied().zip(&answers))
+    }
+
+    /// One list of answers for each sentence, all looked up together.
+    fn sentence_lists<'py>(
+        &self,
+        py: Python<'py>,
+        sentences: &[Bound<'py, PyTuple>],
+        info: bool,
+        kept: &mut Kept,
+    ) -> PyResult<Vec<Bound<'py, PyList>>> {
+        // Reuse the single-sentence loop with explicit sentence boundaries.
+        let (mut texts, mut starts) = (Vec::new(), Vec::new());
+        for sentence in sentences {
+            for (index, token) in sentence.iter_borrowed().enumerate() {
+                texts.push(token.extract::<&str>()?);
+                starts.push(index == 0);
+            }
+        }
+        let masks = (Some(starts.as_slice()), None, None);
+        if info {
+            let answers = self.answers_of(py, &texts, masks, kept)?;
+            let mut answers = texts.iter().copied().zip(&answers);
+            sentences
+                .iter()
+                .map(|sentence| self.info_list(sentence, answers.by_ref()))
+                .collect()
+        } else {
+            let lemmas = self.lemmas_of(py, &texts, 0, masks, kept);
+            let mut answers = texts.iter().copied().zip(&lemmas);
+            sentences
+                .iter()
+                .map(|sentence| self.lemma_list(sentence, answers.by_ref().take(sentence.len())))
+                .collect()
+        }
     }
 
     /// Context keys stop at the sentence boundaries supplied by the mask.
@@ -512,31 +600,24 @@ impl Lexicon {
     fn lemmatize_context<'py>(
         &self,
         py: Python<'py>,
-        tokens: &[PyBackedStr],
+        tokens: &Bound<'py, PyTuple>,
         (sentence_initial, protected, entities): Masks<'_>,
         upos: Option<&[PyBackedStr]>,
         neighbours: bool,
         info: bool,
     ) -> PyResult<Bound<'py, PyList>> {
-        validate_mask("upos", upos, tokens.len())?;
-        prepare_batch(
-            py,
-            &self.inner,
-            self.options,
-            tokens.len(),
-            sentence_initial,
-            protected,
-            entities,
-        )?;
-        let answers: Vec<crate::probe::Answer<'_>> = py.detach(|| {
+        let texts = texts_of(tokens, 0..tokens.len())?;
+        validate_mask("upos", upos, texts.len())?;
+        validate_masks(texts.len(), (sentence_initial, protected, entities))?;
+        let answers: Vec<Answer<'_>> = look_up(py, texts.len(), &mut Kept::default(), || {
             let opens = |index| batch_call_options(self.options, index, sentence_initial, None, None).0;
-            tokens
+            texts
                 .iter()
                 .enumerate()
                 .map(|(index, token)| {
                     let (initial, options) =
                         batch_call_options(self.options, index, sentence_initial, protected, entities);
-                    let (previous, next) = crate::format::neighbours(tokens, index, opens);
+                    let (previous, next) = crate::format::neighbours(&texts, index, opens);
                     let tag = upos.and_then(|tags| tags.get(index)).map(|tag| &**tag);
                     self.inner.lemma_in_context(
                         token,
@@ -550,21 +631,10 @@ impl Lexicon {
                 .collect()
         });
         if info {
-            return PyList::new(py, answers.into_iter().map(LemmaInfo::from_answer));
+            return self.info_list(tokens, texts.iter().copied().zip(&answers));
         }
-        let mut strings = None;
-        PyList::new(
-            py,
-            answers.iter().zip(tokens).map(|(answer, token)| {
-                self.lemma_object(
-                    py,
-                    &mut strings,
-                    token.as_py_str().bind(py),
-                    token,
-                    &answer.lemma,
-                )
-            }),
-        )
+        let lemmas = answers.iter().map(|answer| &answer.lemma);
+        self.lemma_list(tokens, texts.iter().copied().zip(lemmas))
     }
 }
 
@@ -585,7 +655,7 @@ impl Lexicon {
         use_exact = true,
         use_lower = true,
         use_exact_lower = true,
-        use_external_lower = true,
+        use_external_lower = None,
         use_entities = false,
         use_entities_lower = None,
         user_bundle = None,
@@ -599,16 +669,16 @@ impl Lexicon {
     #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     fn new(
         py: Python<'_>,
-        path: &str,
+        path: PathBuf,
         use_external: bool,
         use_rules: bool,
         use_exact: bool,
         use_lower: bool,
         use_exact_lower: bool,
-        use_external_lower: bool,
+        use_external_lower: Option<bool>,
         use_entities: bool,
         use_entities_lower: Option<bool>,
-        user_bundle: Option<&str>,
+        user_bundle: Option<PathBuf>,
         use_user: bool,
         protected: bool,
         span_case: Option<&str>,
@@ -642,8 +712,7 @@ impl Lexicon {
     /// Returns the lemma of one token, or its `LemmaInfo` with `info=True`.
     ///
     /// An unchanged token retains its Python object; other answers are copied.
-    /// Warm scalar lookup keeps the interpreter. Deferred entity
-    /// authentication and batch calls release it.
+    /// A scalar lookup keeps the interpreter; long batches release it.
     #[pyo3(signature = (
         token, *, sentence_initial = false, protected = false, entity = false, info = false
     ))]
@@ -658,9 +727,9 @@ impl Lexicon {
         info: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let text = token.to_str()?;
-        let options = self.token_options(py, protected, entity)?;
+        let options = self.options.for_call(protected, entity);
         let answer = self.inner.lemma_with_info(text, sentence_initial, options);
-        self.answer_object(py, token, text, answer, info)
+        self.answer_object(py, token, text, &answer, info)
     }
 
     /// Deprecated spelling of `lemma(..., info=True)`.
@@ -688,8 +757,9 @@ impl Lexicon {
     /// Strings retain their whitespace; token lists use `separators` when
     /// supplied, otherwise one space between tokens.
     ///
-    /// Entity tables take precedence, followed by token lookup for a single
-    /// word or the measured multiword convention. `info=True` returns `LemmaInfo`.
+    /// A user override of the whole mention comes first, then the entity table,
+    /// then token lookup for a single word or the measured multiword convention.
+    /// `info=True` returns `LemmaInfo`.
     #[pyo3(signature = (
         mention, start = 0, end = None, *,
         separators = None, sentence_initial = false, protected = false, info = false
@@ -699,8 +769,8 @@ impl Lexicon {
         &self,
         py: Python<'py>,
         mention: &Bound<'py, PyAny>,
-        start: usize,
-        end: Option<usize>,
+        start: isize,
+        end: Option<isize>,
         separators: Option<Vec<PyBackedStr>>,
         sentence_initial: bool,
         protected: bool,
@@ -714,8 +784,8 @@ impl Lexicon {
                 ));
             }
             let surface = text.to_str()?;
-            let answer = self.probe_text_span(py, surface, sentence_initial, protected)?;
-            return self.answer_object(py, text, surface, answer, info);
+            let answer = self.probe_text_span(surface, sentence_initial, protected)?;
+            return self.answer_object(py, text, surface, &answer, info);
         }
         let span = (start, end, separators.as_deref());
         self.token_span(py, mention, span, sentence_initial, protected, info)
@@ -731,8 +801,8 @@ impl Lexicon {
         &self,
         py: Python<'py>,
         tokens: &Bound<'py, PyAny>,
-        start: usize,
-        end: Option<usize>,
+        start: isize,
+        end: Option<isize>,
         separators: Option<Vec<PyBackedStr>>,
         sentence_initial: bool,
         protected: bool,
@@ -763,8 +833,8 @@ impl Lexicon {
             c"lemma_span_text() is deprecated; use lemma_span(text)",
         )?;
         let surface = text.to_str()?;
-        let answer = self.probe_text_span(py, surface, sentence_initial, protected)?;
-        self.answer_object(py, text, surface, answer, false)
+        let answer = self.probe_text_span(surface, sentence_initial, protected)?;
+        self.answer_object(py, text, surface, &answer, false)
     }
 
     /// Deprecated spelling of `lemma_span(text, info=True)`.
@@ -783,29 +853,28 @@ impl Lexicon {
             c"lemma_span_text_with_info() is deprecated; use lemma_span(text, info=True)",
         )?;
         let surface = text.to_str()?;
-        let answer = self.probe_text_span(py, surface, sentence_initial, protected)?;
-        self.answer_object(py, text, surface, answer, true)
+        let answer = self.probe_text_span(surface, sentence_initial, protected)?;
+        self.answer_object(py, text, surface, &answer, true)
     }
 
     /// Whether a lookup table answers this form, suffix rules aside.
     #[pyo3(signature = (token, *, sentence_initial = false, protected = false, entity = false))]
     fn knows(
         &self,
-        py: Python<'_>,
         token: &str,
         sentence_initial: bool,
         protected: bool,
         entity: bool,
-    ) -> PyResult<bool> {
-        let options = self.token_options(py, protected, entity)?;
-        Ok(self.inner.knows_with(token, sentence_initial, options))
+    ) -> bool {
+        let options = self.options.for_call(protected, entity);
+        self.inner.knows_with(token, sentence_initial, options)
     }
 
     /// Lemmatises a sentence, treating the first token as sentence-initial.
     ///
-    /// Lookup runs with the interpreter released. Tokens are borrowed, and
-    /// unchanged lemmas reuse their Python strings. `info=True` returns one
-    /// `LemmaInfo` per token.
+    /// Other threads run beside the lookup of a long batch. Unchanged lemmas
+    /// reuse their Python strings. `info=True` returns one `LemmaInfo` per
+    /// token.
     ///
     /// `upos` supplies one tag per token; `context=True` uses neighbouring
     /// words to resolve ambiguous exact answers.
@@ -837,14 +906,23 @@ impl Lexicon {
         if info {
             self.lemmatize_info(py, &tokens, masks)
         } else {
-            self.lemmatize_plain(py, &tokens, masks)
+            validate_masks(tokens.len(), masks)?;
+            let lemmas = tokens.to_list();
+            let mut kept = Kept::default();
+            for first in (0..tokens.len()).step_by(PIECE) {
+                let end = tokens.len().min(first.saturating_add(PIECE));
+                let texts = texts_of(&tokens, first..end)?;
+                let found = self.lemmas_of(py, &texts, first, masks, &mut kept);
+                self.put_lemmas(&lemmas, first, texts.iter().copied().zip(&found))?;
+            }
+            Ok(lemmas)
         }
     }
 
     /// Lemmatises many sentences in one call, each opening its own sentence.
     ///
-    /// Releases the interpreter once for the batch. Per-token masks are
-    /// available through [`Self::lemmatize`].
+    /// Releases the interpreter during lookups of 128 tokens or more, some
+    /// 16,000 at a time. Per-token masks are available through [`Self::lemmatize`].
     #[pyo3(signature = (sentences, *, info = false))]
     fn lemmatize_many<'py>(
         &self,
@@ -857,40 +935,20 @@ impl Lexicon {
                 "lemmatize_many() takes a list of token lists, not a str",
             ));
         }
-        let mut lengths = Vec::new();
-        let mut flat = Vec::new();
+        let (mut lists, mut piece, mut tokens) = (Vec::new(), Vec::new(), 0_usize);
+        let mut kept = Kept::default();
         for sentence in sentences.try_iter()? {
-            let tokens = tokens_of(&sentence?, "lemmatize_many")?;
-            lengths.push(tokens.len());
-            flat.extend(tokens);
+            let sentence = tokens_of(&sentence?, "lemmatize_many")?;
+            tokens = tokens.saturating_add(sentence.len());
+            piece.push(sentence);
+            if tokens >= PIECE {
+                lists.extend(self.sentence_lists(py, &piece, info, &mut kept)?);
+                piece.clear();
+                tokens = 0;
+            }
         }
-        // Reuse the single-sentence loop with explicit sentence boundaries.
-        let starts: Vec<bool> = lengths
-            .iter()
-            .flat_map(|&length| (0..length).map(|index| index == 0))
-            .collect();
-        let masks = (Some(starts.as_slice()), None, None);
-        let rows = if info {
-            let mut infos = self.lemmatize_info_rows(py, &flat, masks)?.into_iter();
-            lengths
-                .iter()
-                .map(|&length| PyList::new(py, infos.by_ref().take(length)))
-                .collect::<PyResult<Vec<_>>>()?
-        } else {
-            let lemmas = self.lemmatize_plain(py, &flat, masks)?;
-            let mut offset = 0_usize;
-            lengths
-                .iter()
-                .map(|&length| {
-                    // Lengths sum to the batch length, which fits in usize.
-                    let end = offset.saturating_add(length);
-                    let row = lemmas.get_slice(offset, end);
-                    offset = end;
-                    row
-                })
-                .collect()
-        };
-        PyList::new(py, rows)
+        lists.extend(self.sentence_lists(py, &piece, info, &mut kept)?);
+        PyList::new(py, lists)
     }
 
     /// Deprecated spelling of `lemmatize(..., info=True)`.
@@ -1033,6 +1091,15 @@ impl Lexicon {
         self.inner.user_generation()
     }
 
+    /// A lexicon never changes: like a compiled `re` pattern it is its own copy.
+    const fn __copy__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    const fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyAny>) -> Py<Self> {
+        slf
+    }
+
     fn __repr__(&self) -> String {
         let meta = self.inner.meta();
         format!(
@@ -1045,7 +1112,7 @@ impl Lexicon {
 ///
 /// Args:
 ///     `bundle`: A bundle directory.
-///     `language`: An ISO 639-3 code such as ``"rus"``, or a treebank name.
+///     `language`: An ISO 639-3 code such as ``"rus"``, or the name of a lexicon you built.
 ///     `use_external`: Consult the merged offline dictionary/analyser table.
 ///     `use_rules`: Guess from suffixes for unknown words. For marked entities
 ///         prefer the isolated per-call entity profile.
@@ -1057,7 +1124,7 @@ impl Lexicon {
     use_exact = true,
     use_lower = true,
     use_exact_lower = true,
-    use_external_lower = true,
+    use_external_lower = None,
     use_entities = false,
     use_entities_lower = None,
     user_bundle = None,
@@ -1071,17 +1138,17 @@ impl Lexicon {
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(super) fn load(
     py: Python<'_>,
-    bundle: &str,
+    bundle: PathBuf,
     language: &str,
     use_external: bool,
     use_rules: bool,
     use_exact: bool,
     use_lower: bool,
     use_exact_lower: bool,
-    use_external_lower: bool,
+    use_external_lower: Option<bool>,
     use_entities: bool,
     use_entities_lower: Option<bool>,
-    user_bundle: Option<&str>,
+    user_bundle: Option<PathBuf>,
     use_user: bool,
     protected: bool,
     span_case: Option<&str>,

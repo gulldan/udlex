@@ -8,7 +8,10 @@ is simpler.
 ## From a form/lemma table
 
 `udlex.build_lexicon` builds one lexicon and publishes it atomically into a
-directory. Without a treebank it is a pure lookup dictionary:
+directory, which must be called like its `name`. Do not build where release
+archives are unpacked: their manifests accept only the dictionaries they came
+with. Without a treebank it answers from your tables and guesses only lemmas that
+they list:
 
 ```py
 from pathlib import Path
@@ -32,8 +35,9 @@ udlex.build_lexicon(
 lexicon = udlex.load("my-bundle", "eng")
 ```
 
-Each table is plain UTF-8 TSV, one pair per line; further columns are
-ignored. `paradigms` lists them best first, as
+Each table is plain UTF-8 TSV, one pair per line; further columns and spaces
+around a cell are ignored. Blank lines, `# ` comments and rows with an empty
+cell are skipped. `paradigms` lists the tables best first, as
 `(label, path, lemma_first, normalized_unique)`:
 
 - `lemma_first`: `False` for `form<TAB>lemma`, `True` for `lemma<TAB>form`.
@@ -41,13 +45,42 @@ ignored. `paradigms` lists them best first, as
   and with one row per form, as the release pipeline writes them. Pass `False`
   otherwise.
 
+A row is also skipped, without an error, when its form and lemma differ and are
+not written with letters of the same scripts: `USA → США`, `% → percent`,
+`4 → four`. In a scraped dictionary such a row is usually a mistake. Japanese
+kanji and kana count as one script.
+
 `udlex --bundle my-bundle verify` checks that every lexicon in the directory
 opens; `udlex --bundle my-bundle languages` lists them.
+
+A rebuild adds a generation and keeps the earlier ones, because a running
+program may still read them; `udlex compile --prune` deletes only their source
+tables. When every program has loaded the dictionary again and no build is
+running, you can free the space: delete each directory in
+`my-bundle/eng/.generations` that `my-bundle/eng/current` does not name.
 
 With a training corpus (`train`, and optionally `dev`, as the JSONL splits the
 release pipeline writes from CoNLL-U), the same call also learns the treebank
 tables and suffix rules and tunes them on dev; the returned `Outcome` reports
-what was built and its accuracy on `test` when given.
+what was built and its accuracy on `test` when given. A line is one sentence:
+
+```json
+{"tokens": ["The", "geese"], "lemmas": ["the", "goose"], "upos": ["DET", "NOUN"]}
+```
+
+`upos` may be left out, and a lemma may be `null` where it is not known. A token
+that is only a line break or a tab is not learned; a word with one inside is an
+error.
+
+Without `dev`, everything you give ships: a word is answered as the training
+corpus has it, else by the first table that lists it, and only a word that none
+of them has is guessed, by suffix rules learned from the training corpus. Without
+a corpus the rules come from the first table and answer only with a lemma that a
+table lists; any other word stays as it is. A lemma of the training corpus
+(without one: of the first table) counts as a form that keeps itself: after
+`saws → saw`, a row `saw → see` of a later table changes nothing. With `dev`,
+your words still stay unless it proves answers better without them, and rules
+ship when they gain on it.
 
 ## The release pipeline
 

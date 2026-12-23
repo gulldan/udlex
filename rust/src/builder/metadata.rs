@@ -110,10 +110,16 @@ pub(super) fn write_meta(
         "beats_baseline".into(),
         optional(built.beats_baseline, Into::into),
     );
-    meta.insert(
-        "selection".into(),
-        optional(built.selection.as_ref(), selection),
-    );
+    let receipt = built
+        .selection
+        .clone()
+        .and_then(|evidence| evidence.receipt(&built.variant));
+    // Readers up to 1.0.1 refuse a `selection` that proves another variant.
+    let (key, evidence) = match &built.selection {
+        Some(evidence) if receipt.is_none() => ("measured", Some(evidence)),
+        _ => ("selection", receipt.as_ref()),
+    };
+    meta.insert(key.into(), optional(evidence, selection));
     // Span conventions are written only when the applied acceptance policy
     // deviates from the fail-closed default, so an unmeasured lexicon's
     // metadata does not change shape.

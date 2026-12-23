@@ -60,6 +60,11 @@ int main(int argc, char **argv) {
   assert(udlex_native_load(directory, bundle_len, (const uint8_t *)"absent", 6,
                            1, &lexicon) == UDLEX_NATIVE_OPEN_FAILED);
   assert(lexicon == NULL);
+  char reason[4096] = {0};
+  assert(udlex_native_open_error(NULL, 0, &length) == UDLEX_NATIVE_MORE_SPACE);
+  assert(udlex_native_open_error((uint8_t *)reason, sizeof reason - 1, &length) ==
+         UDLEX_NATIVE_OK);
+  assert(length == strlen(reason) && strstr(reason, "absent") != NULL);
 
   return 0;
 }

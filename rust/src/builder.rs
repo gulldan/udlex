@@ -2,18 +2,22 @@
 //!
 //! Steps: pick the training signal (the treebank's train split, else the first
 //! external source covering the language), learn the tables, fit thresholds
-//! and choose a variant on dev (or a train-CV holdout), measure probe traffic,
-//! refit on train+dev, score on test, write sources and metadata. Ties break
-//! as in [`crate::train`]; nothing here may reorder an insertion.
+//! and choose a variant on dev, measure probe traffic, refit on train+dev,
+//! score on test, write sources and metadata. Ties break as in
+//! [`crate::train`]; nothing here may reorder an insertion.
 //!
-//! Inputs are streamed as strict UTF-8 with bounded lines; bad dictionary rows
-//! are refused, never silently dropped.
+//! Without dev every table ships, and so do the suffix rules; what a word table
+//! taught leads only to a lemma that a table lists.
+//!
+//! Inputs are streamed as strict UTF-8 with bounded lines. Malformed dictionary
+//! rows are refused; blank, comment and half-empty lines of a plain table and
+//! rows whose form and lemma use different scripts are skipped.
 
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 
-use crate::format::{SelectionEvidence, SelectionSample};
+use crate::format::{SelectionEvidence, SelectionSample, TokenCase};
 use crate::train::{self, Graded, Pair, Thresholds, Variant};
 
 mod compounds;
@@ -23,15 +27,10 @@ mod input;
 mod lemma_adapter;
 mod metadata;
 mod normalized;
-#[cfg(any(feature = "python", test))]
-mod source_table;
 mod sources;
 
 use context_keys::Observations;
-use corpus::{
-    forms_of, forms_of_graded, graded_rows, pairs_from, proper_noun_pairs, read_jsonl_observed,
-    train_cv_split,
-};
+use corpus::{forms_of, graded_rows, pairs_from, proper_noun_pairs, read_jsonl_observed};
 use input::exists_nonempty;
 use metadata::write_meta;
 use sources::{
@@ -39,12 +38,7 @@ use sources::{
     training_signal_observed,
 };
 
-#[cfg(feature = "python")]
-pub use corpus::training_annotation_allowed;
 pub use normalized::validate_normalized_rows;
-
-#[cfg(feature = "python")]
-pub use source_table::{Policy as SourceTablePolicy, next_batch as next_source_table_batch};
 
 /// Anything that can go wrong building one lexicon.
 #[derive(Debug, thiserror::Error)]
@@ -144,7 +138,7 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct Paradigm {
     /// What the metadata records when a lexicon is learned from here.
     pub label: String,
-    /// The `<iso639_3>.tsv` file itself, which may not exist.
+    /// The `<iso639_3>.tsv` file itself; it may be empty, but it must exist.
     pub path: PathBuf,
     /// Whether the lemma is the first column, as in `UniMorph`.
     pub lemma_first: bool,
@@ -170,9 +164,10 @@ pub struct ObservedInput {
 /// Everything one language's build needs, all of it names rather than data.
 #[derive(Debug, Clone)]
 pub struct Spec<'a> {
-    /// Directory to create and fill.
+    /// Directory to create and fill, named like the lexicon.
     pub destination: &'a Path,
-    /// The treebank's training split, when the catalogue says it has one.
+    /// The treebank's training split, when the catalogue says it has one;
+    /// a path given here must exist.
     pub train: Option<&'a Path>,
     /// The development split; may not exist.
     pub dev: Option<&'a Path>,
@@ -181,7 +176,8 @@ pub struct Spec<'a> {
     /// External sources in preference order, already minus the excluded ones.
     pub paradigms: &'a [Paradigm],
     /// Curated entity sources in `surface<TAB>lemma<TAB>semantics` format,
-    /// kept separate from common paradigms.
+    /// kept separate from common paradigms. Semantics is `inflection` for a
+    /// form of the name or `identity` for a name that stays as written.
     pub entities: &'a [Paradigm],
     /// The lexicon identifier, normally a Universal Dependencies treebank.
     pub name: &'a str,
@@ -203,8 +199,8 @@ pub struct Spec<'a> {
     /// boundaries the training lemmas mark. `None` leaves them as they are.
     pub compound_marker: Option<char>,
     /// Token case convention from the applied acceptance policy: `surface`
-    /// to stamp, `None` for the fail-closed default. The build itself does
-    /// not read it; the runtime token path does.
+    /// to stamp, `None` for the fail-closed default. It decides how the runtime
+    /// answers, so the test split is scored with it; selection ignores it.
     pub token_case: Option<&'a str>,
     /// Whether the applied policy accepted respelling external lemmas the
     /// way the training split spells them (`превърна` -> `превърна-(се)` for
@@ -255,7 +251,7 @@ pub struct Built {
     /// Whether the lexicon is at least as good as copying.
     pub beats_baseline: Option<bool>,
     /// What the selection sample measured for every lattice candidate, when
-    /// there was one. This is the receipt the shipped variant is derived from.
+    /// there was one.
     pub selection: Option<SelectionEvidence>,
     /// Exact descriptor bytes consumed, for provenance binding by callers.
     pub observed_inputs: Vec<ObservedInput>,
@@ -271,40 +267,17 @@ struct Fit {
     observed_inputs: Vec<ObservedInput>,
 }
 
-struct Selection {
-    thresholds: Thresholds,
-    variant: Variant,
-    evidence: Option<SelectionEvidence>,
-    traffic: Vec<(&'static str, f64)>,
-}
-
-/// Tunes and selects one already-built calibration view, for both the dev
-/// and the train-CV path.
-fn select_calibration<'a>(
+/// Fits the rule thresholds on held-out rows; the accepted override wins.
+fn fit_thresholds(
     calibration: &train::Tables,
     graded: &[Graded],
-    forms: impl IntoIterator<Item = &'a str>,
-    sample: SelectionSample,
     proper_noun_override: Option<f64>,
-) -> Selection {
+) -> Thresholds {
     let mut thresholds = train::tune(calibration, graded);
     if let Some(value) = proper_noun_override {
         thresholds.proper_noun = value;
     }
-    let evidence = train::measure(calibration, thresholds, graded, sample);
-    let variant = evidence
-        .as_ref()
-        .map_or(Variant::Full, |measured| measured.verdict().0);
-    let traffic = train::traffic_iter(calibration, forms)
-        .map_or_else(Vec::new, |(lower, external)| {
-            vec![("lower", lower), ("external", external)]
-        });
-    Selection {
-        thresholds,
-        variant,
-        evidence,
-        traffic,
-    }
+    thresholds
 }
 
 /// Adds descriptor observations while rejecting a source that changed between reads.
@@ -340,19 +313,22 @@ fn extend_observed(
     Ok(())
 }
 
+/// Learns the tables and settles what of them ships. `from_table` says that the
+/// training signal is a word table, not text.
 fn fit_tables(
     spec: &Spec<'_>,
     training: &mut Vec<Pair>,
     context: &mut Option<Observations>,
     external: IndexMap<String, String>,
     entities: Vec<(String, String)>,
+    from_table: bool,
 ) -> Result<Fit> {
-    let mut selection = Selection {
-        thresholds: Thresholds::default(),
-        variant: Variant::Full,
-        evidence: None,
-        traffic: Vec::new(),
+    let mut thresholds = Thresholds {
+        proper_noun: spec.proper_noun_threshold.unwrap_or_default(),
+        ..Thresholds::default()
     };
+    let mut traffic = Vec::new();
+    let mut selection = None;
     let mut observed_inputs = Vec::new();
     let dev = match spec.dev {
         Some(path) if exists_nonempty(path)? => Some(path),
@@ -364,6 +340,7 @@ fn fit_tables(
             external,
             entities,
             spec.iso639_3,
+            false,
         );
         let (held_out, integrity) = read_jsonl_observed(dev, Some(spec.name))?;
         observed_inputs.push(ObservedInput {
@@ -373,13 +350,11 @@ fn fit_tables(
             integrity,
         });
         let graded = graded_rows(&held_out);
-        selection = select_calibration(
-            &calibration,
-            &graded,
-            forms_of(&held_out),
-            SelectionSample::Dev,
-            spec.proper_noun_threshold,
-        );
+        thresholds = fit_thresholds(&calibration, &graded, spec.proper_noun_threshold);
+        if let Some((lower, external)) = train::traffic_iter(&calibration, forms_of(&held_out)) {
+            traffic = vec![("lower", lower), ("external", external)];
+        }
+        selection = train::measure(&calibration, thresholds, &graded, SelectionSample::Dev);
         // Selection is complete; development vocabulary may now improve the
         // shipped tables, while test remains score-only below.
         let additional_entities = guarded_proper_nouns(proper_noun_pairs(&held_out), spec.iso639_3);
@@ -391,38 +366,33 @@ fn fit_tables(
             }
         }
         drop(held_out);
-        train::refit_for_language_with_entities(training, calibration, additional_entities)
-    } else if let Some((calibration_training, held_out)) = train_cv_split(training) {
-        let calibration = train::build_for_language_with_resolved_external(
-            &calibration_training,
-            external,
-            entities,
-            spec.iso639_3,
-        );
-        selection = select_calibration(
-            &calibration,
-            &held_out,
-            forms_of_graded(&held_out),
-            SelectionSample::TrainCv,
-            spec.proper_noun_threshold,
-        );
-        drop(calibration_training);
-        drop(held_out);
-        train::refit_for_language(training, calibration)
+        // A development set without gold lemmas has judged nothing: a word table then
+        // teaches what it teaches without one.
+        let from_table = from_table && selection.is_none();
+        train::refit_for_language_with_entities(
+            training,
+            calibration,
+            additional_entities,
+            from_table,
+        )
     } else {
         train::build_for_language_with_resolved_external(
             training,
             external,
             entities,
             spec.iso639_3,
+            from_table,
         )
     };
+    let variant = selection.as_ref().map_or(Variant::Full, |evidence| {
+        evidence.shipped(!tables.external.is_empty())
+    });
     Ok(Fit {
         tables,
-        thresholds: selection.thresholds,
-        variant: selection.variant,
-        selection: selection.evidence,
-        traffic: selection.traffic,
+        thresholds,
+        variant,
+        selection,
+        traffic,
         tuned_on_dev: dev.is_some(),
         observed_inputs,
     })
@@ -436,6 +406,7 @@ fn fit_identity(spec: &Spec<'_>, training: &[Pair], entities: Vec<(String, Strin
             IndexMap::new(),
             entities,
             spec.iso639_3,
+            false,
         ),
         thresholds: Thresholds::default(),
         variant: Variant::Identity,
@@ -482,7 +453,8 @@ fn held_out_gold(
 ///
 /// # Errors
 ///
-/// Returns an error when a split or table cannot be read, a corpus line is
+/// Returns an error when the destination is not named like the lexicon or belongs
+/// to a bundle with a manifest, a split or table cannot be read, a corpus line is
 /// not valid JSON, or the destination cannot be written.
 pub fn build_lexicon_required(spec: &Spec<'_>) -> Result<Built> {
     build_lexicon_with_publication(spec, true)
@@ -500,8 +472,53 @@ pub fn build_lexicon_unpublished(spec: &Spec<'_>) -> Result<Built> {
     build_lexicon_with_publication(spec, false)
 }
 
+/// Refuses a missing directory, one whose manifest would not match the result,
+/// and names that no reader would open, before the work and not after it.
+fn check_destination(spec: &Spec<'_>, publish: bool) -> Result<()> {
+    let destination = std::path::absolute(spec.destination).map_err(|source| Error::Io {
+        path: spec.destination.to_owned(),
+        source,
+    })?;
+    if let Some(parent) = destination.parent() {
+        std::fs::metadata(parent).map_err(|source| Error::Io {
+            path: parent.to_owned(),
+            source,
+        })?;
+    }
+    let bound = publish
+        && destination
+            .parent()
+            .map_or(Ok(false), crate::lexicon::is_manifested)?;
+    let misnamed = destination
+        .file_name()
+        .is_some_and(|directory| directory != spec.name);
+    let valid_iso =
+        spec.iso639_3.len() == 3 && spec.iso639_3.bytes().all(|byte| byte.is_ascii_lowercase());
+    let message = if misnamed {
+        format!(
+            "the directory must be named like the lexicon, {:?}",
+            spec.name
+        )
+    } else if spec.language.is_empty() || !valid_iso {
+        format!(
+            "language must be non-empty and iso639_3 exactly three ASCII lowercase letters, got {:?} and {:?}",
+            spec.language, spec.iso639_3
+        )
+    } else if bound {
+        "the manifest of this bundle accepts only the generations it was published with; build into another directory".to_owned()
+    } else {
+        return Ok(());
+    };
+    Err(crate::lexicon::Error::Invalid {
+        path: spec.destination.to_owned(),
+        message,
+    }
+    .into())
+}
+
 #[allow(clippy::too_many_lines)]
 fn build_lexicon_with_publication(spec: &Spec<'_>, publish: bool) -> Result<Built> {
+    check_destination(spec, publish)?;
     let (signal, mut observed_inputs) = training_signal_observed(spec)?;
     let (mut training, proper_nouns, mut context, source, paradigm_index, identity_only) =
         match signal {
@@ -541,7 +558,14 @@ fn build_lexicon_with_publication(spec: &Spec<'_>, publish: bool) -> Result<Buil
         if spec.lemma_adapter {
             lemma_adapter::adapt_external(&mut external, &training);
         }
-        fit_tables(spec, &mut training, &mut context, external, entities)?
+        fit_tables(
+            spec,
+            &mut training,
+            &mut context,
+            external,
+            entities,
+            paradigm_index.is_some(),
+        )?
     };
     let Fit {
         mut tables,
@@ -561,7 +585,11 @@ fn build_lexicon_with_publication(spec: &Spec<'_>, publish: bool) -> Result<Buil
     let measured = gold
         .as_deref()
         .filter(|rows| !rows.is_empty())
-        .and_then(|rows| train::score(&train::View::new(&tables, thresholds, variant), rows));
+        .and_then(|rows| {
+            let view = train::View::new(&tables, thresholds, variant)
+                .with_surface_case(spec.token_case == Some(TokenCase::Surface.name()));
+            train::score(&view, rows)
+        });
     let (gold_tokens, accuracy, baseline, beats_baseline) =
         measured.map_or((None, None, None, None), |score| {
             (

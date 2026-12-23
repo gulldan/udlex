@@ -3,10 +3,11 @@
 **English** · [Русский](https://github.com/gulldan/udlex/blob/main/README.ru.md) · [简体中文](https://github.com/gulldan/udlex/blob/main/README.zh-CN.md)
 
 udlex is a dictionary lemmatizer. It looks up each token in compiled tables
-learned from Universal Dependencies treebanks and open dictionaries, and guesses
-unknown words from suffix rules. The core is Rust; the package adds Python
-bindings and a command line, and the same core builds as a C library. There is
-no neural network: nothing to run on a GPU, and the answers are deterministic.
+learned from Universal Dependencies treebanks and open dictionaries; most packages
+also guess unknown words from suffix rules. The core is Rust; the package adds
+Python bindings and a command line, and the same core builds as a C library.
+There is no neural network: nothing to run on a GPU, and the answers are
+deterministic.
 
 ## Install
 
@@ -19,9 +20,10 @@ uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v
 uv run udlex lemma eng mice were running
 ```
 
-Python 3.11 or newer. Wheels are built for Linux (x86_64, aarch64), macOS
-(arm64, x86_64) and Windows (x86_64); on other platforms uv builds from source
-and needs a Rust toolchain.
+Python 3.11 or newer. Wheels are built for Linux with glibc 2.28 or later
+(x86_64, aarch64), macOS (arm64, x86_64) and Windows (x86_64). On other
+platforms, among them older Linux and Alpine, uv builds from source and needs
+Rust 1.89 or newer.
 
 The engine is on PyPI; the dictionaries are not. Each language is a separate
 wheel attached to the [v1.0.0 release](https://github.com/gulldan/udlex/releases/tag/v1.0.0),
@@ -67,7 +69,7 @@ from pathlib import Path
 import udlex
 
 bundle = Path("example-bundle")
-bundle.mkdir()
+bundle.mkdir(exist_ok=True)
 words = bundle / "lemmas.tsv"
 words.write_text("cats\tcat\nmice\tmouse\n", encoding="utf-8")
 
@@ -113,7 +115,7 @@ Exact lemma match on the gold tokens of Universal Dependencies 2.19
 | Languages | Scored on | udlex, macro % | Copy, % |
 | --- | --- | ---: | ---: |
 | 103 | official test split | 89.85 | 58.41 |
-| 109 | two-fold estimate (no training split) | 73.87 | 57.54 |
+| 109 | two-fold estimate (no separate test data) | 73.87 | 57.54 |
 | 12 | no gold lemmas: unmeasured | — | — |
 
 Against other lemmatizers on identical test words (from
@@ -144,32 +146,33 @@ tags. udlex is ahead of the other systems on average.
 All systems were timed on one AMD Ryzen 9 7950X (16 cores) with an RTX 4090,
 on the pre-tokenized UD 2.19 test sentences of every language each system
 supports. Rates are medians over languages. *udlex faster* is the geometric
-mean, over the languages a system was timed on, of how many times faster the
-Rust core of udlex is on one core. *Parallel* is the better of 16 processes and
-16 threads, or one GPU for neural systems. *Peak memory* is the resident set of
-the timing process on one core, which also holds the test text: that system's
-median, then udlex's on the same languages.
+mean, over the languages a system was timed on, of how many times faster udlex
+is on one core, called from Rust and from Python. *Parallel* is the better of 16
+processes and 16 threads, or one GPU for neural systems. *Memory* is the resident
+set of a process on one core that has loaded the model and the test text: that
+system's median, then udlex's from Rust and from Python on the same languages.
 
-| System | Languages | Words/s, one core | udlex faster, × | Words/s, parallel | Peak memory, MB |
+| System | Languages | Words/s, one core | udlex faster, × (Rust / Python) | Words/s, parallel | Memory, MB (system / Rust / Python) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **udlex, Rust** | 169 | 54.4M | — | 759M | 147 |
-| **udlex, Python** | 169 | 18.0M | — | 142M | 1,172 |
-| simplemma | 37 | 6.6M | 5.4 | 57.8M | 324 / 110 |
-| LemmaGen3 | 17 | 3.5M | 9.5 | 32.5M | 1,445 / 118 |
-| CoreNLP | 1 | 27k | 1,965 | 336k | 1,600 / 111 |
-| spaCy sm | 20 | 27k | 1,422 | 218k | 773 / 114 |
-| spaCy lg | 20 | 25k | 1,568 | 165k | 1,546 / 114 |
-| UDPipe 1 | 50 | 15k | 2,177 | 151k | 153 / 99 |
-| Stanza | 90 | 4.5k | 8,160 | 16k (GPU) | 1,240 / 99 |
-| spaCy trf | 8 | 278 | 143,271 | 20k (GPU) | 2,840 / 111 |
-| Trankit | 53 | 74 | 433,457 | 3.9k (GPU) | 4,665 / 94 |
+| **udlex, Rust** | 169 | 54.4M | — | 759M | 6 |
+| **udlex, Python** | 169 | 18.0M | — | 142M | 29 |
+| simplemma | 37 | 6.6M | 5.4 / 2.2 | 57.8M | 81 / 32 / 55 |
+| LemmaGen3 | 17 | 3.5M | 9.5 / 3.9 | 32.5M | 35 / 59 / 82 |
+| CoreNLP | 1 | 27k | 1,965 / 696 | 336k | 251 / 25 / 47 |
+| spaCy sm | 20 | 27k | 1,422 / 586 | 218k | 699 / 41 / 64 |
+| spaCy lg | 20 | 25k | 1,568 / 646 | 165k | 1,516 / 41 / 64 |
+| UDPipe 1 | 50 | 15k | 2,177 / 910 | 151k | 125 / 26 / 49 |
+| Stanza | 90 | 4.5k | 8,160 / 3,447 | 16k (GPU) | 1,016 / 10 / 34 |
+| spaCy trf | 8 | 278 | 143,271 / 55,319 | 20k (GPU) | 1,239 / 41 / 64 |
+| Trankit | 53 | 74 | 433,457 / 186,480 | 3.9k (GPU) | 2,938 / 27 / 50 |
 
-On one core udlex ranges from 6.2 million to 858 million words per second
-depending on the language. simplemma, the fastest other system, is faster only
-on Georgian, by 1 %. The Python binding gains 1.46 times on 16 threads and 8.9
-times on 16 processes, and its memory includes the Python token lists of the
-test text. UDPipe 2 was not timed. Numbers depend on the CPU and on the token
-mix of the test texts. The values come from
+Called from Rust, udlex handles 6.2 to 120 million words per second on one core,
+depending on the language. 16 of the 169 timed packages only copy their input:
+they reach 858 million, and without them the median is 45.9 million. simplemma,
+the fastest other system, is faster only on Georgian: by 1 % than udlex from
+Rust and by 30 % than udlex from Python. The Python binding gains 1.46 times on
+16 threads and 8.9 times on 16 processes. UDPipe 2 was not timed. Numbers depend
+on the CPU and on the token mix of the test texts. The values come from
 [`numbers.tex`](https://github.com/gulldan/udlex/blob/main/benchmarks/generated/numbers.tex);
 the receipts are in
 [`benchmarks/evidence/speed`](https://github.com/gulldan/udlex/tree/main/benchmarks/evidence/speed).
@@ -178,20 +181,28 @@ the receipts are in
 
 - **Tokens in, lemmas out.** There is no tokenizer, sentence splitter or
   tagger. Split the text first.
-- **No context.** Each token gets one lemma, whatever the sentence. A form
-  with several possible lemmas (English *saw*: *see* or *saw*) always gets the
-  same one. This is the main gap to Stanza and UDPipe 2. The `upos=` and
-  `context=` arguments of `lemmatize` only matter for dictionaries built with
-  context keys, and the 1.0.0 packages are built without them.
-- **Unknown words** are guessed from suffix rules learned from the treebank.
-  On words the dictionary has never seen, this is weaker than a neural model.
-  Pass `use_rules=False` (`--lookup-only` on the command line) to return the
-  token unchanged instead of guessing.
+- **No context by default.** Each token gets one lemma, whatever the sentence.
+  A form with several possible lemmas (English *saw*: *see* or *saw*) always
+  gets the same one. This is the main gap to Stanza and UDPipe 2. With
+  `context=True`, `lemmatize` settles part of these forms by the previous and
+  the next word; with `upos=`, by the part of speech you pass.
+- **Unknown words** are guessed from suffix rules learned from the treebank, if
+  the package has rules: `udlex languages` then shows the mode `full` or `rules`.
+  90 of the 224 packages have none, English, German, French, Spanish and Russian
+  among them, and return an unknown word unchanged. A guess is weaker than a
+  neural model; `use_rules=False` (`--lookup-only` on the command line) turns
+  guessing off.
 - **Accuracy varies by language**, from near 100 % to under 50 %; check the
   [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md)
-  before relying on a language. For the 109 languages without a training split
-  the accuracy is a two-fold estimate on small treebanks, and 12 languages have
-  no gold lemmas at all.
+  before relying on a language. For the 109 languages without separate test
+  data the accuracy is a two-fold estimate, mostly on small treebanks, and 12
+  languages have no gold lemmas at all. 13 packages marked 2-fold‡ in the table
+  return every token unchanged: their accuracy is the *Copy* column.
+- **A few dictionaries are large.** Most downloads are under 0.2 MB, but Finnish
+  is 372 MB and takes 954 MB on disk; Russian takes 342 MB, Slovenian 288 MB and
+  Polish 181 MB. Opening a dictionary reads all of it. This memory is file cache:
+  processes share it, and when the system runs short it takes the cache back and
+  lookups get slower. The language table lists the size of every download.
 - **Partly exploratory scores.** For languages without an official dev split,
   the dev stand-in was introduced after the first test evaluation.
 - **No machine-labelled lemmas.** The released dictionaries contain no lemmas
@@ -203,10 +214,15 @@ the receipts are in
 
 ## Other interfaces
 
+- **Rust**: `cargo add udlex-rs`, open an unpacked `-bundle.tar.gz` with
+  `let lexicon = udlex_rs::load("bundle", "eng")?;` and call
+  `lexicon.lemma("mice", false)`; see [docs.rs](https://docs.rs/udlex-rs).
 - **C library**: `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`
   builds `libudlex_capi` with the header
   [`rust/capi/include/udlex.h`](https://github.com/gulldan/udlex/blob/main/rust/capi/include/udlex.h);
-  see the [C API](https://github.com/gulldan/udlex/blob/main/docs/api.md#c-api).
+  the [v1.0.0 release](https://github.com/gulldan/udlex/releases/tag/v1.0.0)
+  has it prebuilt for Linux and macOS (`udlex-native-1.0.0-*.tar.gz`); see the
+  [C API](https://github.com/gulldan/udlex/blob/main/docs/api.md#c-api).
 - **Go**: [gulldan/udlex-go](https://github.com/gulldan/udlex-go).
 
 ## Licenses
