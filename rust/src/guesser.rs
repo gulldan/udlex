@@ -212,7 +212,7 @@ pub fn ending(text: &str, length: usize) -> &str {
 #[allow(clippy::suboptimal_flops)] // a fused step is a library call on x86-64
 fn logarithm(number: f32) -> f32 {
     let bits = number.to_bits();
-    let exponent = (bits >> 23) as f32 - 127.0;
+    let exponent = (bits >> 23).cast_signed() as f32 - 127.0;
     let part = f32::from_bits(bits & 0x7F_FFFF | 0x3F80_0000);
     let power = (((-0.056_570_85 * part + 0.447_179_55) * part - 1.469_956_8) * part + 2.821_202_6)
         * part
@@ -262,6 +262,12 @@ pub fn for_each_level(lowered: &str, mut visit: impl FnMut(usize, u64)) {
 /// What speaks for a candidate: a score, or the features a trainer weighs.
 pub trait Evidence: Clone + Default {
     fn add(&mut self, guesser: &Guesser, weight: usize, value: f32);
+    /// Adds a value of its own to each of `all`.
+    fn add_each(all: &mut [Self], guesser: &Guesser, weight: usize, values: &[f32]) {
+        for (one, &value) in all.iter_mut().zip(values) {
+            one.add(guesser, weight, value);
+        }
+    }
     fn join(&mut self, other: &Self);
 }
 
@@ -273,6 +279,14 @@ impl Evidence for Score {
     #[allow(clippy::suboptimal_flops)] // a fused step is a library call on x86-64
     fn add(&mut self, guesser: &Guesser, weight: usize, value: f32) {
         self.0 += guesser.weight(weight) * value;
+    }
+
+    #[allow(clippy::suboptimal_flops)] // a fused step is a library call on x86-64
+    fn add_each(all: &mut [Self], guesser: &Guesser, weight: usize, values: &[f32]) {
+        let weight = guesser.weight(weight);
+        for (score, value) in all.iter_mut().zip(values) {
+            score.0 += weight * value;
+        }
     }
 
     fn join(&mut self, other: &Self) {
@@ -346,6 +360,8 @@ pub struct Word<'a> {
     lowered: Cow<'a, str>,
     /// What edits apply to: `lowered`, without marks where lemmas have none.
     basis: Cow<'a, str>,
+    /// Twice its [`capitals`], and one more for a digit.
+    shape: usize,
     opens: bool,
     /// What the dictionaries answer, and whether for the word as spelled.
     dictionary: Option<(&'a str, bool)>,
@@ -362,27 +378,47 @@ pub struct Held<'a> {
 #[derive(Clone, Copy)]
 struct Level {
     total: u32,
-    votes: [(u32, u32); MAX_VOTES],
+    edits: [u32; MAX_VOTES],
+    counts: [u32; MAX_VOTES],
 }
 
 impl Level {
-    fn read(mut row: Row<'_>) -> Option<Self> {
+    /// Reads a row without the votes of the pair held out; `None` when no other
+    /// word has voted.
+    fn read(mut row: Row<'_>, held: Option<Held<'_>>) -> Option<Self> {
         let total = row.number()?;
-        let count = row.number()? as usize;
-        let mut votes = [(u32::MAX, 0); MAX_VOTES];
-        for vote in votes.iter_mut().take(count) {
-            *vote = (row.number()?, row.number()?);
+        let mut level = Self {
+            total: total.saturating_sub(u32::from(held.is_some())),
+            edits: [u32::MAX; MAX_VOTES],
+            counts: [0; MAX_VOTES],
+        };
+        let held = held.and_then(|held| held.edit);
+        let mut places = level.edits.iter_mut().zip(&mut level.counts);
+        for _ in 0..row.number()? {
+            let (edit, count) = (row.number()?, row.number()?);
+            let count = count.saturating_sub(u32::from(held == Some(edit)));
+            if count > 0 {
+                let Some(place) = places.next() else {
+                    break;
+                };
+                (*place.0, *place.1) = (edit, count);
+            }
         }
-        Some(Self { total, votes })
+        (level.total > 0).then_some(level)
     }
 
-    /// The votes for each edit, but for those of the pair held out.
-    fn votes(&self, held: Option<u32>) -> impl Iterator<Item = (u32, u32)> {
-        self.votes
-            .iter()
-            .take_while(|vote| vote.1 > 0)
-            .map(move |&(edit, count)| (edit, count.saturating_sub(u32::from(held == Some(edit)))))
-            .filter(|&(_, count)| count > 0)
+    /// The logarithm of what each vote has of all.
+    fn shares(&self) -> [f32; MAX_VOTES] {
+        let mut shares = [0.0; MAX_VOTES];
+        for (share, count) in shares.iter_mut().zip(self.counts) {
+            *share = logarithm(count.cast_signed() as f32 / self.total as f32 + UNSEEN);
+        }
+        shares
+    }
+
+    fn votes(&self) -> impl Iterator<Item = (u32, u32)> {
+        let votes = self.edits.iter().copied().zip(self.counts);
+        votes.take_while(|vote| vote.1 > 0)
     }
 }
 
@@ -404,6 +440,10 @@ pub struct Guesser {
     boundary: Option<char>,
     /// The weights before those of the edits, which every candidate needs.
     named: Vec<f32>,
+    /// More than the hashed endings of a lemma can add to a score.
+    most_from_endings: f32,
+    /// More than a lemma gains by being the restored one of another.
+    most_from_restoring: f32,
     /// The last guesses; a word may be at the slot of its hash or next to it.
     recent: OnceLock<Box<[Slot]>>,
 }
@@ -430,15 +470,27 @@ impl Guesser {
             .checked_add(weight::HASHED)?;
         let mut row = Row::at(sections.get(section::WEIGHTS), 0)?;
         let named = (0..weight::EDITS).map_while(|_| row.float()).collect();
-        (sections.get(section::WEIGHTS).len() == weights.checked_mul(4)?).then_some(Self {
+        if sections.get(section::WEIGHTS).len() != weights.checked_mul(4)? {
+            return None;
+        }
+        let (floats, _) = sections.get(section::WEIGHTS).as_chunks::<4>();
+        let hashed = floats.iter().rev().take(weight::HASHED);
+        let hashed = hashed.map(|&float| f32::from_le_bytes(float));
+        let mut guesser = Self {
             named,
+            // The sums of floats are off by less than this.
+            most_from_endings: hashed.fold(f32::MIN, f32::max).mul_add(3.0, 0.01),
+            most_from_restoring: 0.0,
             casing,
             edits,
             folds,
             boundary: char::from_u32(boundary).filter(|&mark| mark != '\0'),
             recent: OnceLock::new(),
             sections,
-        })
+        };
+        guesser.most_from_restoring = guesser.most(weight::RESTORED, 1, 1)
+            + guesser.most(weight::RESTORED.saturating_add(1), 4, 1);
+        Some(guesser)
     }
 
     /// The file it was read from.
@@ -513,17 +565,84 @@ impl Guesser {
         lemma
     }
 
-    /// The candidate with the highest score, the earlier one of equals.
+    /// The candidate with the highest score, the earlier one of equals. Most
+    /// cannot reach the best one so far, whatever they would still gain, and are
+    /// not weighed to the end.
     pub fn best(&self, word: &Word<'_>) -> Option<String> {
-        let candidates = self.candidates::<Score>(word, None);
-        let winner = candidates.list.iter().reduce(|best, next| {
-            if next.evidence.0 > best.evidence.0 {
-                next
-            } else {
-                best
+        let mut list = self.proposed::<Score>(word, None);
+        let leading = list.list.iter().map(|candidate| candidate.evidence.0);
+        let leader = leading
+            .enumerate()
+            .reduce(|best, next| if next.1 > best.1 { next } else { best })?;
+        let gain = self.most_from_lemma(word);
+        let mut best = (leader.0, f32::NEG_INFINITY);
+        let weigh = |list: &Candidates<Score>, index: usize, best: &mut (usize, f32)| {
+            let Some(candidate) = list.list.get(index) else {
+                return;
+            };
+            let (mut score, lemma) = (candidate.evidence, list.lemma(candidate));
+            if score.0 + gain < best.1 {
+                return;
             }
-        })?;
-        Some(self.divided(candidates.lemma(winner)))
+            self.weigh_lemma(&mut score, lemma, candidate.hash, word, None);
+            if score.0 + self.most_from_endings < best.1 {
+                return;
+            }
+            self.weigh_endings(&mut score, lemma);
+            if score.0 > best.1 || (score.0 >= best.1 && index < best.0) {
+                *best = (index, score.0);
+            }
+        };
+        weigh(&list, leader.0, &mut best);
+        let proposed = list.list.len();
+        for index in (0..proposed).filter(|&index| index != leader.0) {
+            weigh(&list, index, &mut best);
+        }
+        let gain = gain + self.most_from_restoring;
+        for index in 0..proposed {
+            let beaten = |score: &Score| score.0 + gain < best.1;
+            if list
+                .list
+                .get(index)
+                .is_some_and(|source| !beaten(&source.evidence))
+            {
+                self.restored(&mut list, index, beaten);
+            }
+        }
+        for index in proposed..list.list.len() {
+            weigh(&list, index, &mut best);
+        }
+        Some(self.divided(list.lemma(list.list.get(best.0)?)))
+    }
+
+    /// More than the lemma can add to a score for this word.
+    fn most_from_lemma(&self, word: &Word<'_>) -> f32 {
+        let answered = usize::from(word.dictionary.is_some());
+        let opening = usize::from(word.opens).saturating_mul(16);
+        [
+            (weight::FREQUENCY, 4, 1),
+            (weight::LISTED, 2, 1),
+            (weight::KNOWN.saturating_add(answered), 8, 2),
+            (weight::CAPITALS.saturating_add(word.shape), 4, 8),
+            (weight::SAME.saturating_add(answered), 2, 2),
+            (
+                weight::OPENING
+                    .saturating_add(opening)
+                    .saturating_add(word.shape >> 1),
+                4,
+                4,
+            ),
+        ]
+        .into_iter()
+        .map(|(first, count, step)| self.most(first, count, step))
+        .fold(self.most_from_endings, |sum, most| sum + most)
+    }
+
+    /// The largest of `count` named weights, `step` apart.
+    fn most(&self, first: usize, count: usize, step: usize) -> f32 {
+        let weights = self.named.get(first..).unwrap_or_default();
+        let weights = weights.iter().step_by(step).take(count);
+        weights.copied().fold(f32::MIN, f32::max)
     }
 
     pub fn word<'a>(
@@ -539,13 +658,28 @@ impl Guesser {
         } else {
             lowered.clone()
         };
+        let shape = capitals(&form)
+            .saturating_mul(2)
+            .saturating_add(usize::from(form.contains(|c: char| c.is_ascii_digit())));
         Word {
             form,
             lowered,
             basis,
+            shape,
             opens,
             dictionary,
         }
+    }
+
+    /// Whether the edit cuts or adds anything in front, read without the rest of it.
+    fn changes_front(&self, edit: u32) -> bool {
+        let edits = self.sections.get(section::EDITS);
+        let number = |field: usize| {
+            let at = (edit as usize).checked_mul(24)?.checked_add(field)?;
+            Row::at(edits, at)?.number()
+        };
+        // How many letters it cuts, and how many bytes it adds.
+        number(0) > Some(0) || number(16) > Some(0)
     }
 
     fn edit(&self, number: u32) -> Option<Edit<&str>> {
@@ -568,14 +702,33 @@ impl Guesser {
 
     /// Every candidate with what speaks for it. `held` leaves the votes of one
     /// training pair out, or the pair would vote for itself.
+    #[cfg(feature = "train")]
     pub fn candidates<E: Evidence>(
         &self,
         word: &Word<'_>,
         held: Option<Held<'_>>,
     ) -> Candidates<E> {
+        let mut list = self.proposed(word, held);
+        for index in 0..list.list.len() {
+            self.restored(&mut list, index, |_| false);
+        }
+        let Candidates {
+            text,
+            list: entries,
+        } = &mut list;
+        for entry in entries {
+            let lemma = text.get(entry.range.clone()).unwrap_or_default();
+            self.weigh_lemma(&mut entry.evidence, lemma, entry.hash, word, held);
+            self.weigh_endings(&mut entry.evidence, lemma);
+        }
+        list
+    }
+
+    /// The candidates that the word itself gives, before their lemmas are
+    /// weighed.
+    fn proposed<E: Evidence>(&self, word: &Word<'_>, held: Option<Held<'_>>) -> Candidates<E> {
         let mut levels = [None; LEVELS];
         let mut keys = [0; LEVELS];
-        let own = u32::from(held.is_some());
         for_each_level(&word.lowered, |number, key| {
             if let (Some(level), Some(kept)) = (levels.get_mut(number), keys.get_mut(number)) {
                 *kept = key;
@@ -584,25 +737,19 @@ impl Guesser {
                     self.sections.get(section::LEVELS),
                     key,
                 )
-                .and_then(Level::read)
-                .filter(|level| level.total > own);
+                .and_then(|row| Level::read(row, held));
             }
         });
-        let shape = capitals(&word.form)
-            .saturating_mul(2)
-            .saturating_add(usize::from(
-                word.form.contains(|c: char| c.is_ascii_digit()),
-            ));
 
         let mut list: Candidates<E> = Candidates {
             text: String::with_capacity(word.form.len().saturating_mul(16)),
             list: Vec::with_capacity(24),
         };
-        self.edited(&mut list, word, &levels, held);
+        self.edited(&mut list, word, &levels);
         if let Some((lemma, as_spelled)) = word.dictionary {
             let evidence = list.insert(lemma);
             evidence.add(self, weight::DICTIONARY, 1.0);
-            let shaped = capitals(lemma).saturating_mul(8).saturating_add(shape);
+            let shaped = capitals(lemma).saturating_mul(8).saturating_add(word.shape);
             let shaped = weight::DICTIONARY.saturating_add(1).saturating_add(shaped);
             evidence.add(self, shaped, 1.0);
             let spelled = usize::from(as_spelled).saturating_add(33);
@@ -619,19 +766,10 @@ impl Guesser {
         for (number, lemma) in copies.into_iter().take(different) {
             let evidence = list.insert(lemma);
             evidence.add(self, number, 1.0);
-            let shaped = number.saturating_add(1).saturating_add(shape);
+            let shaped = number.saturating_add(1).saturating_add(word.shape);
             evidence.add(self, shaped, 1.0);
         }
         self.twins(&mut list, word, held);
-        self.restored(&mut list);
-        let Candidates {
-            text,
-            list: entries,
-        } = &mut list;
-        for entry in entries {
-            let lemma = text.get(entry.range.clone()).unwrap_or_default();
-            self.weigh_lemma(&mut entry.evidence, lemma, entry.hash, word, shape, held);
-        }
         list
     }
 
@@ -641,66 +779,55 @@ impl Guesser {
         list: &mut Candidates<E>,
         word: &Word<'_>,
         levels: &[Option<Level>; LEVELS],
-        held: Option<Held<'_>>,
     ) {
-        let own = u32::from(held.is_some());
-        let held = held.and_then(|held| held.edit);
         let (endings, beginnings) = levels.split_at(ENDINGS);
-        let mut proposals: Vec<(u32, E, u32)> = Vec::with_capacity(16);
+        let mut proposals: Vec<u32> = Vec::with_capacity(16);
         // The longest ending proposes first.
         let longest_first = endings.iter().rev().flatten();
-        for (edit, _) in longest_first.flat_map(|level| level.votes(held)) {
+        for (edit, _) in longest_first.flat_map(Level::votes) {
             if proposals.len() == MAX_PROPOSALS {
                 break;
             }
-            if proposals.iter().all(|known| known.0 != edit) {
-                proposals.push((edit, E::default(), 0));
+            if !proposals.contains(&edit) {
+                proposals.push(edit);
             }
         }
         // Beginnings only speak for the edits that change the beginning.
         let beginnings = beginnings.iter().rev().flatten();
-        for (edit, _) in beginnings.flat_map(|level| level.votes(held)) {
-            if proposals.iter().all(|known| known.0 != edit)
-                && self
-                    .edit(edit)
-                    .is_some_and(|edit| edit.front_cut > 0 || !edit.front.is_empty())
-            {
-                proposals.push((edit, E::default(), 0));
+        for (edit, _) in beginnings.flat_map(Level::votes) {
+            if self.changes_front(edit) && !proposals.contains(&edit) {
+                proposals.push(edit);
             }
         }
 
-        // What speaks for every proposal alike.
+        // What speaks for every proposal alike, and for each.
         let mut shared = E::default();
+        let mut evidence = vec![E::default(); proposals.len()];
+        let mut values = vec![0.0; proposals.len()];
         let unseen = logarithm(UNSEEN);
         for (at, level) in levels.iter().enumerate() {
             let Some(level) = level else {
                 shared.add(self, weight::MISSING.saturating_add(at), 1.0);
                 continue;
             };
-            let total = level.total.saturating_sub(own);
-            let weigh = |evidence: &mut E, share: f32| {
-                evidence.add(self, weight::SHARE.saturating_add(at), share);
-                if total < 3 {
-                    evidence.add(self, weight::RARE.saturating_add(at), share);
-                }
-            };
-            let bit = 1_u32 << at;
-            for (edit, votes) in level.votes(held) {
-                if let Some((_, evidence, seen)) =
-                    proposals.iter_mut().find(|known| known.0 == edit)
-                {
-                    weigh(evidence, logarithm(votes as f32 / total as f32 + UNSEEN));
-                    *seen |= bit;
+            values.fill(unseen);
+            for ((edit, _), seen) in level.votes().zip(level.shares()) {
+                for (share, &proposed) in values.iter_mut().zip(&proposals) {
+                    // Without a branch a compiler compares several at once.
+                    *share = if proposed == edit { seen } else { *share };
                 }
             }
-            for (_, evidence, _) in proposals.iter_mut().filter(|known| known.2 & bit == 0) {
-                weigh(evidence, unseen);
+            let weight = weight::SHARE.saturating_add(at);
+            E::add_each(&mut evidence, self, weight, &values);
+            if level.total < 3 {
+                let weight = weight::RARE.saturating_add(at);
+                E::add_each(&mut evidence, self, weight, &values);
             }
         }
         let longest = endings.iter().rposition(Option::is_some).unwrap_or(0);
         shared.add(self, weight::LONGEST.saturating_add(longest), 1.0);
 
-        self.leads(&mut proposals, endings, held, own);
+        self.leads(&proposals, &mut evidence, endings);
 
         let bare;
         let original = if self.folds {
@@ -710,7 +837,7 @@ impl Guesser {
             &*word.form
         };
         let letters = word.lowered.chars().count();
-        for (number, mut evidence, _) in proposals {
+        for (number, mut evidence) in proposals.into_iter().zip(evidence) {
             let start = list.text.len();
             let Some(edit) = self.edit(number) else {
                 continue;
@@ -732,13 +859,7 @@ impl Guesser {
     }
 
     /// Marks the edits that lead at the longest endings with enough words.
-    fn leads<E: Evidence>(
-        &self,
-        proposals: &mut [(u32, E, u32)],
-        endings: &[Option<Level>],
-        held: Option<u32>,
-        own: u32,
-    ) {
+    fn leads<E: Evidence>(&self, proposals: &[u32], evidence: &mut [E], endings: &[Option<Level>]) {
         for (rank, least) in [2, 5, 20].into_iter().enumerate() {
             let leader = endings
                 .iter()
@@ -746,22 +867,22 @@ impl Guesser {
                 .rev()
                 .find_map(|(length, level)| {
                     let level = level.as_ref()?;
-                    (level.total.saturating_sub(own) >= least).then_some((length, level))
+                    (level.total >= least).then_some((length, level))
                 });
             let Some((length, level)) = leader else {
                 continue;
             };
-            let first = level.votes(held).reduce(|best, next| {
+            let first = level.votes().reduce(|best, next| {
                 if (next.1, best.0) > (best.1, next.0) {
                     next
                 } else {
                     best
                 }
             });
-            if let Some((_, evidence, _)) = proposals
-                .iter_mut()
-                .find(|known| first.is_some_and(|first| first.0 == known.0))
-            {
+            let place = proposals
+                .iter()
+                .position(|&known| first.is_some_and(|first| first.0 == known));
+            if let Some(evidence) = place.and_then(|place| evidence.get_mut(place)) {
                 evidence.add(self, weight::LEADS.saturating_add(rank), 1.0);
                 let at = rank.saturating_mul(ENDINGS).saturating_add(length);
                 evidence.add(self, weight::LEADS_AT.saturating_add(at), 1.0);
@@ -808,38 +929,51 @@ impl Guesser {
         }
     }
 
-    /// Known lemmas that differ from a candidate in marks alone; what speaks
-    /// for the candidate speaks for them.
-    fn restored<E: Evidence>(&self, list: &mut Candidates<E>) {
+    /// Known lemmas that differ from the candidate at `index` in marks alone;
+    /// what speaks for the candidate speaks for them, unless an earlier one that
+    /// is `beaten` has the same lemmas.
+    fn restored<E: Evidence>(
+        &self,
+        list: &mut Candidates<E>,
+        index: usize,
+        beaten: impl Fn(&E) -> bool,
+    ) {
         let slots = self.sections.get(section::RESTORED_SLOTS);
-        if slots.is_empty() {
+        let bare = |candidate: &Candidate<E>| {
+            let lemma = list.lemma(candidate);
+            if lemma.is_ascii() && !lemma.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                candidate.hash
+            } else {
+                hash(seed::TEXT, &accentless(lemma, self.casing))
+            }
+        };
+        let Some(source) = list.list.get(index).filter(|_| !slots.is_empty()) else {
+            return;
+        };
+        let key = bare(source);
+        let Some(mut row) = Row::find(slots, self.sections.get(section::RESTORED), key) else {
+            return;
+        };
+        let mut earlier = list.list.iter().take(index);
+        if earlier.any(|earlier| beaten(&earlier.evidence) && bare(earlier) == key) {
             return;
         }
-        for index in 0..list.list.len() {
-            let Some(source) = list.list.get(index) else {
+        let evidence = source.evidence.clone();
+        for rank in 0..row.number().unwrap_or(0).min(4) {
+            let Some(lemma) = row.text() else {
                 return;
             };
-            let key = hash(seed::TEXT, &accentless(list.lemma(source), self.casing));
-            let Some(mut row) = Row::find(slots, self.sections.get(section::RESTORED), key) else {
+            let key = hash(seed::TEXT, lemma);
+            if list.list.iter().any(|known| known.hash == key) {
                 continue;
-            };
-            let evidence = source.evidence.clone();
-            for rank in 0..row.number().unwrap_or(0).min(4) {
-                let Some(lemma) = row.text() else {
-                    return;
-                };
-                let key = hash(seed::TEXT, lemma);
-                if list.list.iter().any(|known| known.hash == key) {
-                    continue;
-                }
-                let restored = list.insert(lemma);
-                restored.join(&evidence);
-                restored.add(self, weight::RESTORED, 1.0);
-                let ranked = weight::RESTORED
-                    .saturating_add(1)
-                    .saturating_add(rank as usize);
-                restored.add(self, ranked, 1.0);
             }
+            let restored = list.insert(lemma);
+            restored.join(&evidence);
+            restored.add(self, weight::RESTORED, 1.0);
+            let ranked = weight::RESTORED
+                .saturating_add(1)
+                .saturating_add(rank as usize);
+            restored.add(self, ranked, 1.0);
         }
     }
 
@@ -850,7 +984,6 @@ impl Guesser {
         lemma: &str,
         hash: u64,
         word: &Word<'_>,
-        shape: usize,
         held: Option<Held<'_>>,
     ) {
         let (count, listed) = self.lemma(hash);
@@ -870,7 +1003,7 @@ impl Guesser {
             (weight::FREQUENCY, frequency),
             (weight::LISTED, listed),
             (weight::KNOWN, pair(pair(frequency, listed, 2), answered, 2)),
-            (weight::CAPITALS, pair(written, shape, 8)),
+            (weight::CAPITALS, pair(written, word.shape, 8)),
             (
                 weight::SAME,
                 pair(usize::from(lemma == word.form), answered, 2),
@@ -879,15 +1012,19 @@ impl Guesser {
                 weight::OPENING,
                 pair(
                     pair(usize::from(word.opens), written, 4),
-                    capitals(&word.form),
+                    word.shape >> 1,
                     4,
                 ),
             ),
         ] {
             evidence.add(self, group.saturating_add(member), 1.0);
         }
+    }
+
+    /// What the last letters of a lemma say.
+    fn weigh_endings<E: Evidence>(&self, evidence: &mut E, lemma: &str) {
         for length in 1..=3 {
-            let key = crate::sections::hash(
+            let key = hash(
                 seed::LEMMA_ENDING.saturating_add(length as u64),
                 ending(lemma, length),
             );

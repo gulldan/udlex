@@ -1,4 +1,5 @@
 use crate::format::{SelectionSample, SpanMultiword};
+use crate::guesser;
 use crate::normalization::Casing;
 use crate::probe::{self, Options};
 use crate::rule::CaseAction;
@@ -986,6 +987,42 @@ fn canonical_equivalents_and_turkic_case_share_lookup_keys() {
     let turkish = build_for_language(&[pair("istanbul", "istanbul")], vec![], "tur");
     let turkish_view = View::new(&turkish, Thresholds::default(), Variant::Full);
     assert_eq!(turkish_view.lemma("İSTANBUL", false), "istanbul");
+}
+
+#[test]
+fn leaving_hopeless_lemmas_unweighed_finds_the_same_best_one() {
+    let stems = [
+        "café", "table", "île", "forêt", "Paris", "loup", "élève", "chat", "clé", "rose",
+    ];
+    let pairs: Vec<Pair> = stems
+        .iter()
+        .flat_map(|stem| {
+            let forms = ["", "s", "es", "ement"].map(|ending| format!("{stem}{ending}"));
+            forms.map(|form| pair(&form, stem))
+        })
+        .collect();
+    let guesser = learn_guesser(&pairs, &Dictionary::default(), None, Casing::Root).unwrap();
+    let further = [
+        "cafes", "Forets", "CLES", "eleves", "tentes", "Iles", "fêtes", "s", "éès",
+    ];
+    for form in further
+        .into_iter()
+        .chain(pairs.iter().map(|pair| &*pair.form))
+    {
+        for opens in [false, true] {
+            let lowered = Casing::Root.lowercase(form);
+            let word = guesser.word(form, &lowered, opens, None);
+            let best = guesser.best(&word).unwrap();
+            let all = guesser.candidates::<guesser::Score>(&word, None);
+            let (scores, place) = all.into_evidence(&best);
+            let highest = scores.iter().map(|score| score.0).fold(f32::MIN, f32::max);
+            assert_eq!(
+                place,
+                scores.iter().position(|score| score.0 >= highest),
+                "{form}"
+            );
+        }
+    }
 }
 
 #[test]

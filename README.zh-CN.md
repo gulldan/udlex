@@ -139,9 +139,11 @@ v1.1.0 发布版包含 224 种语言的词典，每种语言一个包。[语言�
 
 以下数字是 udlex 1.0.0 及其词典包的结果。udlex 1.1.0 以时间换取准确率：从 Python
 调用时，处理未见过的文本所用时间是 1.0.1 的 2.3 倍，处理刚见过的文本是 1.2 倍，因为它
-会记住最近的猜测（212 种语言的几何平均，每批 256 个词）。在与 simplemma 共有的 44 种
-语言上（它也会记住答案），第一遍处理文本时每个词 0.45 µs，simplemma 为 8.7 µs；之后各遍
-为 0.11 µs 对 0.17 µs。只有在重复处理拉脱维亚语和古希腊语时 simplemma 更快。
+会记住最近的猜测（212 种语言的几何平均，每批 256 个词）。udlex 1.1.1 所用时间是 1.1.0 的
+0.91 和 0.96（39 种语言）。双方词典都预先加载时，udlex 1.1.1 第一遍处理文本每个词用
+0.42 µs，之后各遍 0.10 µs；simplemma 为 0.75 µs 和 0.16 µs（37 种共有语言）。LemmaGen3
+处理新文本更快，重复处理更慢：0.22 µs 和 0.20 µs，而 udlex 在它的 17 种语言上为 0.47 µs 和
+0.11 µs。1.1.1 的时间是在机器同时运行其他任务时测得的。
 
 所有系统都在同一台机器（AMD Ryzen 9 7950X，16 核，RTX 4090）上，用各系统支持的
 全部语言的 UD 2.19 已分词测试句测速。速度是各语言的中位数。“udlex 快多少倍”是
@@ -203,8 +205,8 @@ UDPipe 2 未测速。数字取决于 CPU 和词分布。数值取自
   [docs.rs](https://docs.rs/udlex-rs)。
 - **C 库**：`cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`
   构建 `libudlex_capi`，头文件为 [`rust/capi/include/udlex.h`](rust/capi/include/udlex.h)；
-  [v1.1.0 发布版](https://github.com/gulldan/udlex/releases/tag/v1.1.0)提供 Linux 和
-  macOS 的预编译包（`udlex-native-1.1.0-*.tar.gz`）；见 [C API](docs/api.md#c-api)。
+  [v1.1.1 发布版](https://github.com/gulldan/udlex/releases/tag/v1.1.1)提供 Linux 和
+  macOS 的预编译包（`udlex-native-1.1.1-*.tar.gz`）；见 [C API](docs/api.md#c-api)。
 - **Go**：[gulldan/udlex-go](https://github.com/gulldan/udlex-go)。
 
 ## 许可证

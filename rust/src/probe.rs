@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use crate::format::{SENTENCE_END, SENTENCE_START, SpanMultiword};
 use crate::guesser::Guesser;
 use crate::neighbours::Neighbours;
-use crate::normalization::{Casing, into_nfc, is_plain, joins_backwards, nfc};
+use crate::normalization::{Casing, into_nfc, is_plain, is_plain_lowercase, joins_backwards, nfc};
 use crate::rule::{CaseKey, MAX_FURTHER_RULES, Rule, ranked_bucket};
 
 mod prepared;
@@ -781,7 +781,12 @@ pub fn chosen_beside<'a, 'w, T: Tables + ?Sized>(
     if (previous, next) == (SENTENCE_START, SENTENCE_END) {
         return None;
     }
-    let stored = |word| spelling::stored(tables, context_word(word, casing));
+    let stored = |word| {
+        if is_plain_lowercase(word, casing) {
+            return Cow::Borrowed(word);
+        }
+        spelling::stored(tables, context_word(word, casing))
+    };
     model.lemma(form, &stored(previous), &stored(next))
 }
 
