@@ -152,9 +152,9 @@ and output are UTF-8 in every locale; `PYTHONIOENCODING` overrides that.
 ## C API
 
 The C library reads the same dictionaries without Python. The
-[v1.1.0 release](https://github.com/gulldan/udlex/releases/tag/v1.1.0) has it
+[v1.1.1 release](https://github.com/gulldan/udlex/releases/tag/v1.1.1) has it
 prebuilt for Linux (glibc 2.28 or later) and macOS, with the header, as
-`udlex-native-1.1.0-<platform>.tar.gz`. Or build it with Rust and Cargo:
+`udlex-native-1.1.1-<platform>.tar.gz`. Or build it with Rust and Cargo:
 
 ```sh
 cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi

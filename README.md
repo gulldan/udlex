@@ -149,11 +149,13 @@ packages learn from the training and the development texts.
 These figures are of udlex 1.0.0 with its packages. udlex 1.1.0 pays for its
 accuracy with time: from Python, a text that it has not seen takes 2.3 times as
 long as with 1.0.1, and one that it has just seen 1.2 times, because it keeps its
-last guesses (geometric means over 212 languages, batches of 256 words). On the
-44 languages shared with simplemma, which keeps its answers too, a word takes
-0.45 µs against 8.7 µs on the first pass over a text and 0.11 µs against 0.17 µs
-on later ones; simplemma is faster only on later passes over Latvian and Ancient
-Greek.
+last guesses (geometric means over 212 languages, batches of 256 words). udlex
+1.1.1 needs 0.91 and 0.96 of the time of 1.1.0 (39 languages). With the
+dictionaries of both loaded beforehand, a word takes udlex 1.1.1 0.42 µs on the
+first pass over a text and 0.10 µs on later ones, simplemma 0.75 µs and 0.16 µs
+(37 shared languages). LemmaGen3 is faster on a new text and slower on a repeated
+one: 0.22 µs and 0.20 µs, against 0.47 µs and 0.11 µs of udlex on its 17
+languages. The times of 1.1.1 were taken beside other jobs on the machine.
 
 All systems were timed on one AMD Ryzen 9 7950X (16 cores) with an RTX 4090,
 on the pre-tokenized UD 2.19 test sentences of every language each system
@@ -228,8 +230,8 @@ the receipts are in
 - **C library**: `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`
   builds `libudlex_capi` with the header
   [`rust/capi/include/udlex.h`](https://github.com/gulldan/udlex/blob/main/rust/capi/include/udlex.h);
-  the [v1.1.0 release](https://github.com/gulldan/udlex/releases/tag/v1.1.0)
-  has it prebuilt for Linux and macOS (`udlex-native-1.1.0-*.tar.gz`); see the
+  the [v1.1.1 release](https://github.com/gulldan/udlex/releases/tag/v1.1.1)
+  has it prebuilt for Linux and macOS (`udlex-native-1.1.1-*.tar.gz`); see the
   [C API](https://github.com/gulldan/udlex/blob/main/docs/api.md#c-api).
 - **Go**: [gulldan/udlex-go](https://github.com/gulldan/udlex-go).
 

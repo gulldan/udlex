@@ -3,6 +3,25 @@
 The engine (`udlex` on PyPI) and the dictionary packages are versioned
 together; a dictionary package declares the engine versions it works with.
 
+## [1.1.1] - 2026-12-24
+
+### Changed: speed
+
+- A text that udlex has not seen yet takes 0.88 of the time of 1.1.0 from Rust and
+  0.91 from Python, one that it has 0.93 and 0.96: a word outside the dictionaries
+  is guessed without weighing the lemmas that cannot win. Every answer and every
+  dictionary file stays the same.
+
+### Fixed: documentation
+
+- The README said that simplemma takes 8.7 µs a word on the first pass over a text.
+  That included loading its dictionary; without it the pass takes 0.75 µs a word.
+
+### Dictionaries
+
+- Unchanged: the packages of the v1.1.0 release work with 1.1.1, and `udlex install`
+  still takes them from there.
+
 ## [1.1.0] - 2026-12-23
 
 All 224 dictionary packages are built again. 27 of the 1.0.0 packages returned
@@ -388,6 +407,7 @@ First public release.
 
 - Go bindings in the separate repository gulldan/udlex-go.
 
+[1.1.1]: https://github.com/gulldan/udlex/releases/tag/v1.1.1
 [1.1.0]: https://github.com/gulldan/udlex/releases/tag/v1.1.0
 [1.0.1]: https://github.com/gulldan/udlex/releases/tag/v1.0.1
 [1.0.0]: https://github.com/gulldan/udlex/releases/tag/v1.0.0

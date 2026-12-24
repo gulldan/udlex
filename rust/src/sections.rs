@@ -28,12 +28,26 @@ pub fn hash(seed: u64, text: &str) -> u64 {
         Some(&last) if !rest.is_empty() => {
             u64::from_le_bytes(last) >> SLOT.saturating_sub(rest.len()).saturating_mul(8)
         }
-        _ => {
-            let rest = rest.iter().rev();
-            rest.fold(0, |word, &byte| (word << 8) | u64::from(byte))
-        }
+        _ => short(rest),
     };
     mix(mix(state, word), text.len() as u64)
+}
+
+/// Fewer than eight bytes as a number, the first one lowest. Their count is hard
+/// to foresee, so none of the steps depends on it alone.
+fn short(bytes: &[u8]) -> u64 {
+    let shift = |at: usize| at.saturating_mul(8);
+    match (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        (Some(&first), Some(&last)) => {
+            let last = u64::from(u32::from_le_bytes(last));
+            u64::from(u32::from_le_bytes(first)) | last << shift(bytes.len().saturating_sub(4))
+        }
+        _ => [0, bytes.len() / 2, bytes.len().saturating_sub(1)]
+            .into_iter()
+            .fold(0, |word, at| {
+                word | u64::from(bytes.get(at).copied().unwrap_or(0)) << shift(at)
+            }),
+    }
 }
 
 const fn tag(hash: u64) -> u32 {
@@ -209,6 +223,19 @@ pub fn join(sections: &[&[u8]]) -> Vec<u8> {
 #[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_few_bytes_are_one_number() {
+        for count in 0..8 {
+            let bytes: Vec<u8> = (0xF1..).take(count).collect();
+            let mut padded = [0; 8];
+            padded
+                .iter_mut()
+                .zip(&bytes)
+                .for_each(|(to, &from)| *to = from);
+            assert_eq!(short(&bytes), u64::from_le_bytes(padded));
+        }
+    }
 
     #[test]
     fn a_hash_table_answers_for_every_key_and_for_no_other() {

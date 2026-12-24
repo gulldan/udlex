@@ -337,6 +337,21 @@ const SPECIAL: [u64; 51] = {
     blocks
 };
 
+/// [`SPECIAL`] with the characters of [`CASE_MAPPED`].
+#[expect(
+    clippy::indexing_slicing,
+    reason = "outside the table it does not compile"
+)]
+const SPECIAL_OR_CASE_MAPPED: [u64; 51] = {
+    let mut blocks = SPECIAL;
+    let mut row = 0;
+    while row < blocks.len() {
+        blocks[row] |= CASE_MAPPED[row];
+        row += 1;
+    }
+    blocks
+};
+
 /// Second bytes of the characters lowercasing changes, laid out like
 /// [`COMPOSING`].
 const CASE_MAPPED: [u64; 51] = [
@@ -477,9 +492,21 @@ pub const fn varies_in_spelling(character: char) -> bool {
 /// letters of its language.
 #[inline]
 pub fn is_plain(text: &str, casing: Casing) -> bool {
-    none_flagged(text.as_bytes(), &SPECIAL, |_| false)
-        && !(matches!(casing, Casing::Persian | Casing::Romanian)
-            && text.contains(|letter| casing.own_letter(letter) != letter))
+    none_flagged(text.as_bytes(), &SPECIAL, |_| false) && !has_own_letters(text, casing)
+}
+
+/// Whether the word is [plain](is_plain) and lowercasing leaves it as it is.
+#[inline]
+pub fn is_plain_lowercase(text: &str, casing: Casing) -> bool {
+    none_flagged(text.as_bytes(), &SPECIAL_OR_CASE_MAPPED, |byte| {
+        byte.is_ascii_uppercase()
+    }) && !has_own_letters(text, casing)
+}
+
+/// Whether the language writes another letter for one of these.
+fn has_own_letters(text: &str, casing: Casing) -> bool {
+    matches!(casing, Casing::Persian | Casing::Romanian)
+        && text.contains(|letter| casing.own_letter(letter) != letter)
 }
 
 /// Normalises an owned string, retaining its allocation when it is already NFC.
@@ -494,7 +521,8 @@ pub fn into_nfc(value: String) -> String {
 /// first character alone decides, and none below U+0300 can.
 pub fn joins_backwards(text: &str) -> bool {
     text.chars().next().is_some_and(|first| {
-        first >= '\u{300}'
+        let first_bytes = text.as_bytes().get(..first.len_utf8()).unwrap_or_default();
+        !none_flagged(first_bytes, &COMPOSING, |_| false)
             && (canonical_combining_class(first) != 0
                 || is_nfc_quick(std::iter::once(first)) != IsNormalized::Yes)
     })
@@ -697,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_character_is_nfc_and_spelled_one_way() {
+    fn a_plain_character_is_nfc_spelled_one_way_and_known_to_be_lowercase() {
         for character in (0..=0x0010_FFFF).filter_map(char::from_u32) {
             let text = character.to_string();
             let varies = varies_in_spelling(character);
@@ -707,6 +735,8 @@ mod tests {
                     !is_plain(&text, casing) || (!varies && nfc(&text) == text),
                     "{text}"
                 );
+                let kept = is_plain(&text, casing) && casing.lowercase(&text) == text;
+                assert!(!is_plain_lowercase(&text, casing) || kept, "{text}");
             }
         }
     }
