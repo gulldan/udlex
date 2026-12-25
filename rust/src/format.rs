@@ -8,9 +8,10 @@ mod proofs;
 
 /// The on-disk format a build writes; independent of the crate version.
 ///
-/// Format 5 adds the `hybrid` codec for `exact`, `lower` and `external`. What
-/// a reader accepts is [`FormatRange::READ`].
-pub const FORMAT_VERSION: u32 = 5;
+/// Format 5 adds the `hybrid` codec for `exact`, `lower` and `external`, format 6 a
+/// guesser and a choice by neighbours of other kinds, and the usual tags. What a
+/// reader accepts is [`FormatRange::READ`].
+pub const FORMAT_VERSION: u32 = 6;
 
 /// The oldest compiled bundle this crate still opens.
 ///
@@ -197,6 +198,29 @@ pub fn context_key(key: &mut String, form: &str, feature: &str, value: &str) {
     key.push_str(value);
 }
 
+/// The places of the two tokens before `index` and of the two after it, in the order
+/// of the text, as far as the sentence reaches. A token that `opens` a sentence ends
+/// the one before.
+#[inline]
+pub(crate) fn around(
+    tokens: usize,
+    index: usize,
+    opens: impl Fn(usize) -> bool,
+) -> [Option<usize>; 4] {
+    let before = |at: usize| at.checked_sub(1).filter(|_| !opens(at));
+    let after = |at: usize| {
+        let next = at.checked_add(1);
+        next.filter(|&next| next < tokens && !opens(next))
+    };
+    let (previous, next) = (before(index), after(index));
+    [
+        previous.and_then(before),
+        previous,
+        next,
+        next.and_then(after),
+    ]
+}
+
 /// The previous and next word of `tokens[index]` as context keys see them.
 ///
 /// A token that `opens` a sentence has [`SENTENCE_START`] before it; the last
@@ -206,17 +230,25 @@ pub fn neighbours<T: AsRef<str>>(
     index: usize,
     opens: impl Fn(usize) -> bool,
 ) -> (&str, &str) {
-    let word = |at: Option<usize>| at.and_then(|at| tokens.get(at)).map(AsRef::as_ref);
-    let previous = if opens(index) {
-        None
-    } else {
-        word(index.checked_sub(1))
-    };
-    let next = index.checked_add(1).filter(|&at| !opens(at));
-    (
-        previous.unwrap_or(SENTENCE_START),
-        word(next).unwrap_or(SENTENCE_END),
-    )
+    let [_, previous, next, _] = words_around(tokens, index, opens);
+    (previous, next)
+}
+
+/// The words [`around`] a token, with [`SENTENCE_START`] and [`SENTENCE_END`] where
+/// the sentence has none.
+pub(crate) fn words_around<T: AsRef<str>>(
+    tokens: &[T],
+    index: usize,
+    opens: impl Fn(usize) -> bool,
+) -> [&str; 4] {
+    let mut words = [SENTENCE_START, SENTENCE_START, SENTENCE_END, SENTENCE_END];
+    let places = around(tokens.len(), index, opens);
+    for (word, place) in words.iter_mut().zip(places) {
+        if let Some(token) = place.and_then(|at| tokens.get(at)) {
+            *word = token.as_ref();
+        }
+    }
+    words
 }
 
 /// Longest suffix indexed by the rule table, in characters; the reader
@@ -256,8 +288,8 @@ impl LookupTableKind {
         matches!(self, Self::Entities)
     }
 
-    /// Whether the table compiles for size (a double array or an automaton)
-    /// rather than as a hybrid; only the rarely probed entity table does.
+    /// Whether the table is a double array or an automaton, whichever its size and
+    /// traffic call for; only the rarely probed entity table is.
     #[cfg(any(feature = "train", test))]
     pub(crate) const fn is_cold(self) -> bool {
         matches!(self, Self::Entities)
@@ -785,9 +817,25 @@ impl SpanMultiword {
 mod tests {
     use super::{
         BundleVariant, Candidate, CandidateProfile, FORMAT_VERSION, FormatRange, LookupTableKind,
-        MIN_CORE_RELEASE, MIN_FORMAT_VERSION, SelectionEvidence, SelectionSample, SpanCase,
-        SpanMultiword, TokenCase,
+        MIN_CORE_RELEASE, MIN_FORMAT_VERSION, SENTENCE_END, SENTENCE_START, SelectionEvidence,
+        SelectionSample, SpanCase, SpanMultiword, TokenCase, neighbours, words_around,
     };
+
+    #[test]
+    fn the_words_around_a_token_end_with_its_sentence() {
+        let tokens = ["a", "b", "c", "d"];
+        let opens = |at| at == 0 || at == 3;
+        let [first, last] = [SENTENCE_START, SENTENCE_END];
+        for (index, words) in [
+            (0, [first, first, "b", "c"]),
+            (1, [first, "a", "c", last]),
+            (2, ["a", "b", last, last]),
+            (3, [first, first, last, last]),
+        ] {
+            assert_eq!(words_around(&tokens, index, opens), words);
+            assert_eq!(neighbours(&tokens, index, opens), (words[1], words[2]));
+        }
+    }
 
     #[test]
     fn the_read_range_accepts_its_own_bounds_and_nothing_outside_them() {

@@ -6,6 +6,7 @@ use super::{
     Deref, DoubleArray, Error, FileIntegrity, Meta, OFFSET_WIDTH, Path, PathBuf, Result, Rule, SEP,
     VALUE_WIDTH, expected_file, map_verified_file,
 };
+use crate::sections::{prefetch, short};
 use memmap2::Mmap;
 
 mod automaton;
@@ -16,16 +17,19 @@ mod map;
 mod proofs;
 mod validation;
 
-pub(super) use automaton::{has_footer, measure};
+#[cfg(feature = "train")]
+pub use automaton::AcceptorWriter;
+pub(super) use automaton::{footer, measure};
+pub use hybrid::BLOCK;
 pub(super) use hybrid::Hit as HybridHit;
 pub(super) use hybrid::HybridTable;
 #[cfg(feature = "train")]
 pub use hybrid::SPLIT_BYTES;
 #[cfg(feature = "train")]
 pub use hybrid::build_hybrid;
+pub(super) use inline_codec::InlineTable;
 #[cfg(any(kani, all(test, feature = "train")))]
 pub(super) use inline_codec::decode_varint;
-pub(super) use inline_codec::lookup as lookup_inline;
 pub(super) use map::CachedMap;
 pub(super) use validation::validate_tables;
 
@@ -37,6 +41,26 @@ pub enum Bytes {
     Static(&'static [u8]),
     /// Built in memory, such as a candidate phrase table.
     Owned(Vec<u8>),
+}
+
+impl Bytes {
+    /// Maps the whole file at once, at a fraction of the price of its page faults.
+    /// The checksum has just read it, so nothing is read from a disk. A system
+    /// that cannot do it maps the pages as they are used.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(
+            clippy::missing_const_for_fn,
+            clippy::unused_self,
+            reason = "only Linux has work here"
+        )
+    )]
+    pub(super) fn map_ahead(&self) {
+        #[cfg(target_os = "linux")]
+        if let Self::Mapped(mapping) = self {
+            let _ = mapping.advise(memmap2::Advice::PopulateRead);
+        }
+    }
 }
 
 impl Deref for Bytes {
@@ -66,7 +90,7 @@ pub enum Table {
     /// A finite-state map from form to string identifier.
     Map(CachedMap),
     /// A finite-state acceptor that spells the lemma out in the key.
-    Inline(fst::raw::Fst<Bytes>),
+    Inline(InlineTable),
     /// Short keys in a double array, long keys under a pilot hash.
     Hybrid(HybridTable),
 }
@@ -165,6 +189,70 @@ pub(super) fn da_search_units(units: &[u8], prefix: Option<u8>, key: &[u8]) -> O
     Some(unit & 0x7FFF_FFFF)
 }
 
+/// [`da_search_units`] for up to `N` keys of at most eight bytes. They take each
+/// step together, so that the processor waits for the units of all of them at once.
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+#[allow(
+    clippy::needless_bitwise_bool,
+    reason = "which keys go on cannot be foreseen: no branch"
+)]
+fn da_search_block<'k, const N: usize>(
+    units: &[u8],
+    keys: impl Iterator<Item = (usize, &'k [u8])>,
+    mut hit: impl FnMut(usize, u32),
+) {
+    let step = |unit: u32, position: u32, bytes: u64| {
+        let position = da_offset(unit) ^ position ^ u32::from(bytes.to_le_bytes()[0]);
+        prefetch(units, position as usize * yada::unit::UNIT_SIZE);
+        position
+    };
+    // SAFETY: a validated array is non-empty, so the root exists.
+    let root = unsafe { da_unit(units, DA_ROOT) };
+    // The bytes that a key has yet to go, the next one lowest; the unit where that one
+    // leads; and the number of the key.
+    let (mut walks, mut count) = ([(0, 0, 0); N], 0);
+    for (index, key) in keys.take(N) {
+        let bytes = key
+            .first_chunk()
+            .map_or_else(|| short(key), |all| u64::from_le_bytes(*all));
+        if root >> 31 != 0 || matches!(key, [] | [0, ..] | [.., 0]) {
+            // An empty key, or a NUL that the zeros past the end would hide.
+            if let Some(id) = da_search_units(units, None, key) {
+                hit(index, id);
+            }
+            continue;
+        }
+        walks[count] = (bytes, step(root, DA_ROOT, bytes), index);
+        count += 1;
+    }
+    let (mut ends, mut ended) = ([(0, 0); N], 0);
+    while count > 0 {
+        let mut left = 0;
+        for at in 0..count {
+            let (bytes, position, index) = walks[at];
+            // SAFETY: only a unit that is no leaf leads here, as in `da_search_units`.
+            let unit = unsafe { da_unit(units, position) };
+            let here = u64::from(unit & 0x8000_00FF) == bytes & 0xFF;
+            let bytes = bytes >> 8;
+            let position = step(unit, position, bytes);
+            // Every key is written down, and counted if it goes on or has come to its
+            // end. Past the last byte, zero leads to the value.
+            walks[left] = (bytes, position, index);
+            left += usize::from(here & (bytes & 0xFF != 0));
+            ends[ended] = (position, index);
+            ended += usize::from(here & (bytes == 0) & (unit & 0x100 != 0));
+        }
+        count = left;
+    }
+    for &(position, index) in &ends[..ended] {
+        // SAFETY: as above.
+        let unit = unsafe { da_unit(units, position) };
+        if unit >> 31 != 0 {
+            hit(index, unit & 0x7FFF_FFFF);
+        }
+    }
+}
+
 /// What a table lookup produced.
 pub enum Found<'a> {
     /// A string identifier, to be resolved against the string table.
@@ -230,7 +318,7 @@ impl Table {
         match self {
             Self::Da(trie) => da_search(trie, key.as_bytes()).map(|id| Found::Id(u64::from(id))),
             Self::Map(map) => map.get(key.as_bytes()).map(Found::Id),
-            Self::Inline(fsa) => lookup_inline(fsa, key).map(Found::Lemma),
+            Self::Inline(table) => table.get(key).map(Found::Lemma),
             Self::Hybrid(table) => table.get(key.as_bytes()).map(|hit| match hit {
                 HybridHit::Id(id) => Found::Id(u64::from(id)),
                 HybridHit::Text(text) => Found::Text(text),
@@ -258,7 +346,7 @@ impl Table {
         match self {
             Self::Da(trie) => da_leaf_values(&trie.0).count(),
             Self::Map(map) => map.fst().len(),
-            Self::Inline(fsa) => fsa.len(),
+            Self::Inline(table) => table.len(),
             Self::Hybrid(table) => table.len(),
         }
     }
@@ -674,6 +762,11 @@ impl Strings {
         // for a mapped one in `index_matches` — and the stripped newline is
         // ASCII, so these bytes are a valid UTF-8 substring.
         Some(unsafe { std::str::from_utf8_unchecked(bytes) })
+    }
+
+    /// Announces a call of [`Self::entry`].
+    pub(crate) fn expect(&self, id: u32) {
+        prefetch(&self.offsets.0, (id as usize).saturating_mul(OFFSET_WIDTH));
     }
 
     /// Number of strings addressable by identifiers.

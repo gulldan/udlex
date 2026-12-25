@@ -6,12 +6,13 @@ use std::path::Path;
 use tempfile::NamedTempFile;
 use yada::builder::DoubleArrayBuilder;
 
-use super::super::table::build_hybrid;
+use super::super::table::{AcceptorWriter, build_hybrid};
 use super::super::{
-    AUTOMATON_BYTES_PER_PROBE_SHARE, Codec, Error, Result, encode_key_into, fst_error,
+    AUTOMATON_BYTES_PER_PROBE_SHARE, Codec, Error, HYBRID_WORDS_PER_PROBE_SHARE, Result,
+    encode_key_into, fst_error,
 };
 use super::source::{
-    StringTable, read_rows, validate_entity_key, validate_string_id, visit_sorted_rows,
+    StringTable, count_rows, read_rows, validate_entity_key, validate_string_id, visit_sorted_rows,
 };
 use super::writer::remove;
 use crate::format::LookupTableKind;
@@ -52,8 +53,9 @@ impl PreparedTable {
     }
 }
 
-/// Builds a table: `exact`, `lower` and `external` as `hybrid`, `entities` by
-/// weighing a double array against the smaller automaton.
+/// Builds a table: `exact` and `lower` as `hybrid`, `external` as `hybrid` or
+/// `inline` by its size and traffic, `entities` by weighing a double array against
+/// the smaller automaton.
 ///
 /// Canonical input streams into temporary files; a double array is skipped
 /// when a lower bound on its size already proves it unaffordable.
@@ -64,7 +66,7 @@ pub(super) fn prepare_table(
     traffic: f64,
 ) -> Result<PreparedTable> {
     if !table.is_cold() {
-        return prepare_hybrid(directory, table, strings);
+        return prepare_hot(directory, table, strings, traffic);
     }
     let name = table.name();
     let source_path = directory.join(format!("{name}.tsv"));
@@ -107,14 +109,19 @@ pub(super) fn prepare_table(
     finish_with_da(directory, name, strings, traffic, &rows, Some(automaton))
 }
 
-/// The hot tables take the hybrid codec outright; no cost model weighs it.
-fn prepare_hybrid(
+fn prepare_hot(
     directory: &Path,
     table: LookupTableKind,
     strings: &StringTable,
+    traffic: f64,
 ) -> Result<PreparedTable> {
     let name = table.name();
     let source_path = directory.join(format!("{name}.tsv"));
+    if table == LookupTableKind::External
+        && count_rows(&source_path)? as f64 > HYBRID_WORDS_PER_PROBE_SHARE * traffic
+    {
+        return prepare_joined(directory, name, strings);
+    }
     let rows = read_rows(&source_path)?;
     for (_, id) in &rows {
         validate_string_id(&source_path, *id, strings.len())?;
@@ -139,6 +146,41 @@ fn prepare_hybrid(
     Ok(PreparedTable {
         entries: rows.len(),
         selected: Some((Codec::Hybrid, Artifact::from_bytes(&path, &bytes)?)),
+    })
+}
+
+/// Joins all equal nodes of an automaton that spells the lemmas out.
+fn prepare_joined(directory: &Path, name: &str, strings: &StringTable) -> Result<PreparedTable> {
+    let source_path = directory.join(format!("{name}.tsv"));
+    let path = Codec::Inline.file(directory, name);
+    let refuse = |message| Error::Invalid {
+        path: path.clone(),
+        message,
+    };
+    let mut key = Vec::new();
+    let mut insert = |writer: &mut AcceptorWriter, form: &str, id: u64| {
+        let lemma = string(directory, name, strings, id)?;
+        encode_key_into(form.as_bytes(), lemma.as_bytes(), &mut key);
+        writer.insert(&key).map_err(refuse)
+    };
+    let mut writer = AcceptorWriter::default();
+    let streamed = visit_sorted_rows(&source_path, strings.len(), false, |form, id| {
+        insert(&mut writer, form, id)
+    })?;
+    let entries = if let Some(entries) = streamed {
+        entries
+    } else {
+        let rows = read_rows(&source_path)?;
+        writer = AcceptorWriter::default();
+        for (form, id) in &rows {
+            insert(&mut writer, form, *id)?;
+        }
+        rows.len()
+    };
+    let bytes = writer.finish().map_err(refuse)?;
+    Ok(PreparedTable {
+        entries,
+        selected: Some((Codec::Inline, Artifact::from_bytes(&path, &bytes)?)),
     })
 }
 
@@ -241,6 +283,20 @@ fn build_automata(
     builder.finish(directory, name)
 }
 
+/// The string that a row of a source names.
+fn string<'a>(directory: &Path, name: &str, strings: &'a StringTable, id: u64) -> Result<&'a str> {
+    let index = usize::try_from(id).ok();
+    index
+        .and_then(|index| strings.get(index))
+        .ok_or_else(|| Error::Invalid {
+            path: directory.join(format!("{name}.tsv")),
+            message: format!(
+                "string identifier {id} is out of range 0..{}",
+                strings.len()
+            ),
+        })
+}
+
 /// The automata are written a few bytes at a time, hence the buffers.
 struct AutomataBuilder {
     map: fst::MapBuilder<BufWriter<NamedTempFile>>,
@@ -273,16 +329,7 @@ impl AutomataBuilder {
         self.map
             .insert(form.as_bytes(), id)
             .map_err(|source| fst_error(&Codec::Map.file(directory, name), source))?;
-        let index = usize::try_from(id).ok();
-        let lemma = index
-            .and_then(|index| strings.get(index))
-            .ok_or_else(|| Error::Invalid {
-                path: directory.join(format!("{name}.tsv")),
-                message: format!(
-                    "string identifier {id} is out of range 0..{}",
-                    strings.len()
-                ),
-            })?;
+        let lemma = string(directory, name, strings, id)?;
         encode_key_into(form.as_bytes(), lemma.as_bytes(), &mut self.inline_key);
         self.inline
             .insert(&self.inline_key, 0)

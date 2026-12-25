@@ -20,7 +20,8 @@ pub(super) struct Prepared<'key> {
     pub(super) respelled: bool,
 }
 
-/// Continues after NFC and the exact-case entity probe.
+/// Continues after NFC and the exact-case entity probe. `external` is what the outside
+/// dictionary has for `normalised`, if that is known already.
 #[inline]
 #[allow(clippy::too_many_lines)]
 pub(super) fn continue_with<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
@@ -30,6 +31,7 @@ pub(super) fn continue_with<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
     options: Options,
     prepared: &Prepared<'_>,
     user: &'a U,
+    external: Option<&mut Option<Cow<'a, str>>>,
 ) -> Answer<'a> {
     if prepared.base_common_empty && prepared.user_empty && !options.use_entities_lower {
         return identity(token);
@@ -116,7 +118,8 @@ pub(super) fn continue_with<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
         };
     }
     if options.use_external
-        && let Some(found) = tables.external(prepared.normalised)
+        && let Some(found) =
+            external.map_or_else(|| tables.external(prepared.normalised), Option::take)
     {
         return Answer {
             lemma: found,
@@ -211,7 +214,7 @@ fn respelled<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
         respelled: true,
         ..*prepared
     };
-    let answer = continue_with(tables, token, false, options, &prepared, user);
+    let answer = continue_with(tables, token, false, options, &prepared, user, None);
     (answer.source != Source::Identity).then_some(answer)
 }
 

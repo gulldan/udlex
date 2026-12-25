@@ -8,16 +8,19 @@ use super::context_keys::Observations;
 use super::{Error, Result, Spec};
 use crate::format::TokenCase;
 use crate::guesser::Guesser;
-use crate::lexicon::{GUESSER_FILE, NEIGHBOURS_FILE};
+use crate::lexicon::{GUESSER_FILE, NEIGHBOURS_FILE, USUAL_TAGS_FILE};
 use crate::neighbours::Neighbours;
 use crate::normalization::Casing;
 use crate::train::{self, Dictionary, Graded, Pair, Tables, Thresholds, Variant, View};
+use crate::usual_tags::UsualTags;
 
 /// What a lexicon has learned beside its tables.
 #[derive(Debug, Default)]
 pub(super) struct Models {
     guesser: Option<Guesser>,
     neighbours: Option<Neighbours>,
+    /// The tags by which the neighbours choose.
+    usual_tags: Option<UsualTags>,
 }
 
 /// Which models a build learns, and what of the dictionaries the guesser needs.
@@ -61,28 +64,28 @@ impl<'a> Lessons<'a> {
             } else {
                 &nothing
             };
-            train::learn_guesser(
-                training,
-                dictionary,
-                self.spec.compound_marker,
-                tables.casing,
-            )
+            train::learn_guesser(training, dictionary, tables.casing)
         });
         if let Some(guesser) = &guesser {
             train::reconsider(guesser, &mut tables.external, tables.casing);
         }
-        let neighbours = observations
+        let (neighbours, usual_tags) = observations
             .filter(|_| self.neighbours)
-            .and_then(|observations| train::learn_neighbours(observations.occurrences(), tables));
+            .and_then(|observations| train::learn_neighbours(observations.text(), tables))
+            .unzip();
         Models {
             guesser,
             neighbours,
+            usual_tags: usual_tags.flatten(),
         }
     }
 
-    /// Gives up each model that makes the development split no better. `tables`
-    /// come from the training split alone and leave as they came.
-    pub(super) fn drop_useless(
+    /// Gives up each model that the development split shows to do harm. `tables` come
+    /// from the training split alone and leave as they came.
+    ///
+    /// Both help in nearly every language, so they stay where a short split cannot
+    /// tell; and without a gold lemma nothing speaks against them.
+    pub(super) fn drop_harmful(
         &mut self,
         training: &[Pair],
         observations: Option<&Observations>,
@@ -91,28 +94,24 @@ impl<'a> Lessons<'a> {
         dev: &[Graded],
     ) {
         let external = tables.external.clone();
-        let accuracy = |tables: &Tables, models: &Models| {
-            let view = models.view(self.spec, tables, thresholds, variant);
-            train::score(&view, dev).map(|score| score.accuracy)
+        let right = |tables: &Tables, models: &Models| {
+            train::right(&models.view(self.spec, tables, thresholds, variant), dev)
         };
-        let before = accuracy(tables, &Models::default());
+        let before = right(tables, &Models::default());
         let learned = self.learn(training, observations, tables, variant);
         let alone = Models {
             guesser: learned.guesser,
-            neighbours: None,
+            ..Models::default()
         };
-        let guesses = accuracy(tables, &alone) > before;
+        let guesses_badly = train::does_harm(&before, &right(tables, &alone));
         tables.external = external;
         let alone = Models {
             guesser: None,
-            neighbours: learned.neighbours,
+            ..learned
         };
-        let chooses = accuracy(tables, &alone) > before;
-        // Without a gold lemma nothing speaks against them.
-        if before.is_some() {
-            self.dictionary.take_if(|_| !guesses);
-            self.neighbours = chooses;
-        }
+        let chooses_badly = train::does_harm(&before, &right(tables, &alone));
+        self.dictionary.take_if(|_| guesses_badly);
+        self.neighbours = !chooses_badly;
     }
 }
 
@@ -127,7 +126,7 @@ impl Models {
     ) -> View<'t> {
         View::new(tables, thresholds, variant)
             .with_guesser(self.guesser.as_ref())
-            .with_neighbours(self.neighbours.as_ref())
+            .with_neighbours(self.neighbours.as_ref(), self.usual_tags.as_ref())
             .with_surface_case(spec.token_case == Some(TokenCase::Surface.name()))
     }
 
@@ -138,6 +137,10 @@ impl Models {
             (
                 NEIGHBOURS_FILE,
                 self.neighbours.as_ref().map(Neighbours::file),
+            ),
+            (
+                USUAL_TAGS_FILE,
+                self.usual_tags.as_ref().map(UsualTags::file),
             ),
         ];
         for (name, bytes) in files {

@@ -25,8 +25,11 @@
 mod building;
 mod evaluation;
 mod guesser;
+mod letters;
 mod model;
 mod neighbours;
+mod text;
+mod usual_tags;
 mod view;
 mod writing;
 
@@ -38,10 +41,11 @@ pub use building::{
     build, build_for_language, build_for_language_with_entities, build_with_entities,
 };
 pub use evaluation::traffic_iter;
-pub use evaluation::{choose, measure, score, traffic, tune};
+pub use evaluation::{choose, does_harm, measure, right, score, traffic, tune};
 pub use guesser::{Dictionary, learn as learn_guesser, reconsider};
 pub use model::{Graded, Pair, Score, Tables, Thresholds, Trained, Variant};
-pub use neighbours::{Occurrence, learn as learn_neighbours};
+pub use neighbours::learn as learn_neighbours;
+pub use text::Text;
 pub use view::View;
 pub use writing::{validate_key, validate_string, write_phrase_source, write_sources};
 

@@ -19,7 +19,7 @@ uv run udlex lemma eng mice were running
 
 需要 Python 3.11 或更高版本。已为 glibc 2.28 或更高版本的 Linux（x86_64、
 aarch64）、macOS（arm64、x86_64）和 Windows（x86_64）构建 wheel。在其他平台（包括
-较旧的 Linux 和 Alpine）上 uv 会从源码构建，需要 Rust 1.89 或更高版本。
+较旧的 Linux 和 Alpine）上 uv 会从源码构建，需要 Rust 1.101 或更高版本。
 
 引擎发布在 PyPI 上，词典不在。每种语言是
 [v1.1.0 发布版](https://github.com/gulldan/udlex/releases/tag/v1.1.0)中的一个独立
@@ -178,11 +178,11 @@ UDPipe 2 未测速。数字取决于 CPU 和词分布。数值取自
 
 - **输入是词，输出是词元。** 没有分词器、分句器或词性标注器，请先切分文本。
 - **上下文很少。** 对于有多个可能词元的词形（如英语 *left*：*leave* 或 *left*），
-  `lemmatize` 只看前一个词和后一个词，`lemma` 则完全不看。传入 `upos=` 时由给定的
+  `lemmatize` 最多只看前后各两个词，`lemma` 则完全不看。传入 `upos=` 时由给定的
   词性决定；传入 `context=False` 时同一词形总是得到同一个词元。
-- **未登录词** 按树库和词典中词的开头与结尾猜测，前提是该包学过。224 个包中有 13 个
-  没有学过，会原样返回未登录词。传入 `use_rules=False`（命令行为 `--lookup-only`）
-  可关闭猜测。
+- **未登录词** 按其字母猜测，依据是从树库和词典的词中学到的规律，前提是该包学过。
+  224 个包中有 13 个没有学过，会原样返回未登录词。传入 `use_rules=False`（命令行为
+  `--lookup-only`）可关闭猜测。
 - **准确率因语言而异**，从接近 100 % 到不足 50 %；使用前请查看
   [语言表](docs/languages.md)。109 种没有独立测试集的语言的准确率是二折估计，
   多数基于小树库，另有 12 种语言完全没有标准词元。

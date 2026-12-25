@@ -408,13 +408,74 @@ const CASE_MAPPED: [u64; 51] = [
     0x0000_0000_0000_0000, // 0xF4
 ];
 
+/// Second bytes of the marks and of the characters that decompose, laid out like
+/// [`COMPOSING`].
+const MARKED: [u64; 51] = [
+    0x0000_0000_0000_0000, // 0xC2
+    0xbe7e_ffbf_3e7e_ffbf, // 0xC3
+    0x7ef1_ff3f_fffc_ffff, // 0xC4
+    0x7fff_ff3f_fff3_f1f8, // 0xC5
+    0x0001_8003_0000_0000, // 0xC6
+    0xff31_ffcf_dfff_e000, // 0xC7
+    0x000f_ffc0_cfff_ffff, // 0xC8
+    0x0000_0000_0000_0000, // 0xC9
+    0x0000_0000_0000_0000, // 0xCA
+    0x0000_0000_0000_0000, // 0xCB
+    0xffff_ffff_ffff_ffff, // 0xCC
+    0x4010_ffff_ffff_ffff, // 0xCD
+    0x0001_fc00_0001_d7e0, // 0xCE
+    0x0000_0000_0018_7c00, // 0xCF
+    0x0200_0000_0200_708b, // 0xD0
+    0x00c0_0000_708b_0000, // 0xD1
+    0x0000_0000_0000_03f8, // 0xD2
+    0x033f_fcfc_fccf_0006, // 0xD3
+    0x0000_0000_0000_0000, // 0xD4
+    0x0000_0000_0000_0000, // 0xD5
+    0xbfff_ffff_fffe_0000, // 0xD6
+    0x0000_0000_0000_03b6, // 0xD7
+    0x0000_007c_07ff_0000, // 0xD8
+    0x0001_0000_ffff_f800, // 0xD9
+    0x0000_0000_0000_0000, // 0xDA
+    0x0000_3d9f_9fc8_0005, // 0xDB
+    0xffff_0000_0002_0000, // 0xDC
+    0x0000_0000_0000_07ff, // 0xDD
+    0x0001_ffc0_0000_0000, // 0xDE
+    0x200f_f800_0000_0000, // 0xDF
+    0xffff_ffff_0000_0000, // 0xE0
+    0xff89_ff15_f000_2007, // 0xE1
+    0x00a8_0800_0000_1fd9, // 0xE2
+    0x0000_0000_0000_000f, // 0xE3
+    0x0000_0000_0000_0000, // 0xE4
+    0x0000_0000_0000_0000, // 0xE5
+    0x0000_0000_0000_0000, // 0xE6
+    0x0000_0000_0000_0000, // 0xE7
+    0x0000_0000_0000_0000, // 0xE8
+    0x0000_0000_0000_0000, // 0xE9
+    0xffff_8ffd_0e00_0000, // 0xEA
+    0xffff_ffff_ffff_ffff, // 0xEB
+    0xffff_ffff_ffff_ffff, // 0xEC
+    0x0000_0000_7fff_ffff, // 0xED
+    0x0000_0000_0000_0000, // 0xEE
+    0x0100_3ff0_0000_0000, // 0xEF
+    0x0000_8000_784b_0000, // 0xF0
+    0x0000_0000_0000_0000, // 0xF1
+    0x0000_0000_0000_0000, // 0xF2
+    0x0000_0001_0000_0000, // 0xF3
+    0x0000_0000_0000_0000, // 0xF4
+];
+
+/// Whether no character is a mark or holds one; `false` leaves the answer open.
+pub fn is_unmarked(text: &str) -> bool {
+    none_flagged(text.as_bytes(), &MARKED, |_| false)
+}
+
 /// Returns NFC, borrowing an already-normalised string.
 ///
 /// A string is NFC as soon as every character is a starter (combining class
 /// zero) that `NFC_QC` marks `Yes` — the quick check's accepting path.
 #[must_use]
 pub fn nfc(text: &str) -> Cow<'_, str> {
-    if none_flagged(text.as_bytes(), &COMPOSING, |_| false) || is_surely_nfc(text) {
+    if never_joins(text) || is_surely_nfc(text) {
         return Cow::Borrowed(text);
     }
     let normalised: String = text.nfc().collect();
@@ -515,6 +576,12 @@ pub fn into_nfc(value: String) -> String {
         Cow::Borrowed(_) => value,
         Cow::Owned(normalized) => normalized,
     }
+}
+
+/// Whether no character can compose or reorder with one before it; `false` leaves the
+/// answer open.
+pub fn never_joins(text: &str) -> bool {
+    none_flagged(text.as_bytes(), &COMPOSING, |_| false)
 }
 
 /// Whether NFC text can compose or reorder with the NFC text before it. Its
@@ -700,28 +767,30 @@ mod tests {
     #[test]
     fn byte_tables_match_unicode() {
         let changes = CodePointSetData::new::<ChangesWhenLowercased>();
-        let mut tables = [[0_u64; 51]; 2];
+        let mut tables = [[0_u64; 51]; 3];
         for character in '\0'..=char::MAX {
             let composing = unicode_normalization::char::canonical_combining_class(character) != 0
                 || !matches!(is_nfc_quick(std::iter::once(character)), IsNormalized::Yes);
             let case_mapped = changes_when_lowercased(character);
+            let mut marked = unicode_normalization::char::is_combining_mark(character);
+            decompose_canonical(character, |part| marked |= part != character);
             assert_eq!(case_mapped, changes.contains(character), "{character:?}");
             let mut buffer = [0; 4];
             let &[lead, next, ..] = character.encode_utf8(&mut buffer).as_bytes() else {
                 // The ASCII half of the case table is `A..=Z`, spelled in the scan.
                 assert_eq!(
-                    (composing, case_mapped),
-                    (false, character.is_ascii_uppercase())
+                    (composing, case_mapped, marked),
+                    (false, character.is_ascii_uppercase(), false)
                 );
                 continue;
             };
-            for (table, flagged) in tables.iter_mut().zip([composing, case_mapped]) {
+            for (table, flagged) in tables.iter_mut().zip([composing, case_mapped, marked]) {
                 if let Some(row) = table.get_mut(usize::from(lead - 0xC2)) {
                     *row |= u64::from(flagged) << (next & 0x3F);
                 }
             }
         }
-        assert_eq!(tables, [COMPOSING, CASE_MAPPED]);
+        assert_eq!(tables, [COMPOSING, CASE_MAPPED, MARKED]);
     }
 
     #[test]

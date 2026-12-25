@@ -4,9 +4,7 @@ use std::path::Path;
 
 use super::{Built, Error, Result, Spec};
 use crate::format::{MAX_SUFFIX_LENGTH, SelectionEvidence};
-use crate::lexicon::{
-    ENTITY_ENCODING, FORMAT_VERSION, GUESSER_FILE, NEIGHBOURS_FILE, file_integrity, render_meta,
-};
+use crate::lexicon::{ENTITY_ENCODING, FORMAT_VERSION, MODEL_FILES, file_integrity, render_meta};
 
 /// A finite float as a JSON value; the shares and accuracies this module
 /// writes are ratios in `[0, 1]`, so the `None` arm is unreachable.
@@ -148,7 +146,7 @@ pub(super) fn write_meta(
     }
 
     let mut models = serde_json::Map::new();
-    for name in [GUESSER_FILE, NEIGHBOURS_FILE] {
+    for name in MODEL_FILES {
         let path = destination.join(name);
         if path.exists() {
             let integrity = serde_json::to_value(file_integrity(&path)?);
