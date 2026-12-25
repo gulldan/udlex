@@ -10,6 +10,7 @@ import random
 import re
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import warnings
@@ -153,7 +154,10 @@ def test_a_token_that_is_no_text_is_refused_wherever_it_stands(
             assert length == 1 or now == held
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="limits the address space")
+@pytest.mark.skipif(
+    sys.platform != "linux" or bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
+    reason="limits the address space, of which Python without a GIL reserves 1 GB",
+)
 def test_a_word_without_the_memory_for_it_is_an_error(
     tmp_path: Path, write_lexicon: Callable[..., None]
 ) -> None:
