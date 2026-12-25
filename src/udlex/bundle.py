@@ -20,12 +20,13 @@ Builder sources of a generation:
 ``meta.json``    Provenance and table sizes.
 ===============  ============================================================
 
-``udlex.compile_bundle`` encodes ``exact``, ``lower`` and ``external`` as
-``.hybrid`` and ``entities`` as the cheapest of ``.da``, ``.map`` and
-``.inline``, records the choice under ``codecs`` and writes ``strings.idx``
-(``u32`` offsets for memory-mapping ``strings.txt``). ``phrases.inline`` and the
-rule files have fixed encodings. Entity exact/lower keys share one table under
-disjoint namespaces (``entity_encoding = "namespaced-v1"``).
+``udlex.compile_bundle`` encodes ``exact`` and ``lower`` as ``.hybrid``,
+``external`` as ``.hybrid`` or, when large, ``.inline``, ``entities`` as the cheapest
+of ``.da``, ``.map`` and ``.inline``, records the choice under ``codecs`` and
+writes ``strings.idx`` (``u32`` offsets for memory-mapping ``strings.txt``).
+``phrases.inline`` and the rule files have fixed encodings. Entity exact/lower
+keys share one table under disjoint namespaces
+(``entity_encoding = "namespaced-v1"``).
 
 Keys are NFC. Case follows the language as in ICU: Turkish for ``tur`` and
 ``ota``, Azerbaijani for ``aze`` and ``azb``, Greek for ``ell`` and ``grc``,

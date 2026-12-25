@@ -196,11 +196,11 @@ the receipts are in
 - **Tokens in, lemmas out.** There is no tokenizer, sentence splitter or
   tagger. Split the text first.
 - **Little context.** For a form with several possible lemmas (English *left*:
-  *leave* or *left*) `lemmatize` looks at the previous and the next word only, and
+  *leave* or *left*) `lemmatize` looks at two words on each side at most, and
   `lemma` at none. With `upos=`, the part of speech that you pass decides;
   `context=False` gives a form the same lemma everywhere.
-- **Unknown words** are guessed by how the words of the treebank and of the
-  dictionaries begin and end, if the package has learned to. 13 of the 224
+- **Unknown words** are guessed by their letters, as the words of the treebank and
+  of the dictionaries teach it, if the package has learned to. 13 of the 224
   packages have not, and return an unknown word unchanged. `use_rules=False`
   (`--lookup-only` on the command line) turns guessing off.
 - **Accuracy varies by language**, from near 100 % to under 50 %; check the

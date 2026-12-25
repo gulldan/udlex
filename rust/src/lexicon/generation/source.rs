@@ -5,7 +5,7 @@ use std::io::{BufRead as _, BufReader, BufWriter, Read as _, Write as _};
 use std::path::Path;
 
 use super::super::table::SPLIT_BYTES;
-use super::super::{Error, Result, line_offsets};
+use super::super::{Codec, Error, Result, line_offsets};
 use super::writer::write_file;
 use crate::format::LookupTableKind;
 use crate::secure_fs::{OpenRegularError, StabilityError};
@@ -211,6 +211,16 @@ pub(super) fn visit_sorted_rows(
     Ok(canonical.then_some(count))
 }
 
+/// How many rows a source has.
+pub(super) fn count_rows(path: &Path) -> Result<usize> {
+    let mut count = 0;
+    for_each_line(path, |line_number, _| {
+        count = line_number;
+        Ok(())
+    })?;
+    Ok(count)
+}
+
 /// Reads and canonicalises a numeric source for the legacy fallback.
 pub(super) fn read_rows(path: &Path) -> Result<Vec<(String, u64)>> {
     let mut rows = Vec::new();
@@ -272,28 +282,36 @@ fn reject_duplicate_rows<T>(path: &Path, rows: &[(String, T)]) -> Result<()> {
 /// How [`apply_compaction`] reorders `strings.txt`: old IDs in their new order.
 pub(super) struct Compaction(Vec<usize>);
 
-/// Plans the pool for compilation without writing anything: first the strings
-/// a compiled table or rule stores an ID for, then those only long `hybrid`
-/// keys reference (their records carry the lemma, so `prune` cuts this tail
-/// off), dropping the rest. `None` when the pool is already in that order.
+/// Whether a compiled table or rule stores the ID of a string, in the order of
+/// the pool.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stored {
+    Always,
+    /// Only an external table that is a `hybrid` does.
+    ByHybrid,
+    /// The records of the keys that name it carry its text.
+    Never,
+    /// No source names it.
+    Unused,
+}
+
+/// Plans the pool for compilation without writing anything: the strings in the
+/// order of [`Stored`], so that `prune` can cut off those no table stores an ID
+/// for. `None` when the pool is already in that order.
 pub(super) fn plan_compaction(
     directory: &Path,
     strings: &StringTable,
 ) -> Result<Option<Compaction>> {
-    let count = strings.len();
-    let (stored, long) = string_liveness(directory, count)?;
-    let tail = long
-        .iter()
-        .zip(&stored)
-        .map(|(&long, &stored)| long && !stored);
-    let order: Vec<usize> = stored
-        .iter()
-        .enumerate()
-        .filter_map(|(id, &kept)| kept.then_some(id))
-        .chain(tail.enumerate().filter_map(|(id, kept)| kept.then_some(id)))
-        .collect();
-    let unchanged = order.len() == count && order.iter().enumerate().all(|(new, &old)| new == old);
-    Ok((!unchanged).then_some(Compaction(order)))
+    let stored = stored_strings(directory, strings.len())?;
+    if stored.is_sorted() && stored.last() != Some(&Stored::Unused) {
+        return Ok(None);
+    }
+    let mut order: Vec<_> = stored.into_iter().enumerate().collect();
+    order.retain(|&(_, stored)| stored != Stored::Unused);
+    order.sort_by_key(|&(_, stored)| stored);
+    Ok(Some(Compaction(
+        order.into_iter().map(|(id, _)| id).collect(),
+    )))
 }
 
 /// Rewrites `strings.txt` and every source that names a string in the planned order.
@@ -313,20 +331,25 @@ pub(super) fn apply_compaction(
 }
 
 /// Number of leading strings a pruned bundle keeps: up to the last one a
-/// compiled table or rule stores an ID for.
-pub(super) fn stored_string_count(directory: &Path, count: usize) -> Result<usize> {
-    let (stored, _) = string_liveness(directory, count)?;
-    Ok(stored
+/// compiled table or rule stores an ID for. `external` is the codec of that table.
+pub(super) fn stored_string_count(
+    directory: &Path,
+    count: usize,
+    external: Codec,
+) -> Result<usize> {
+    let kept = if external == Codec::Inline {
+        Stored::Always
+    } else {
+        Stored::ByHybrid
+    };
+    Ok(stored_strings(directory, count)?
         .iter()
-        .rposition(|&kept| kept)
+        .rposition(|&stored| stored <= kept)
         .map_or(0, |last| last.saturating_add(1)))
 }
 
-/// Strings a compiled table or rule stores an ID for, and strings only long
-/// `hybrid` keys reference.
-fn string_liveness(directory: &Path, count: usize) -> Result<(Vec<bool>, Vec<bool>)> {
-    let mut stored = vec![false; count];
-    let mut long = vec![false; count];
+fn stored_strings(directory: &Path, count: usize) -> Result<Vec<Stored>> {
+    let mut stored = vec![Stored::Unused; count];
     for table in LookupTableKind::ALL {
         let path = directory.join(format!("{}.tsv", table.name()));
         if table.is_cold() {
@@ -336,19 +359,21 @@ fn string_liveness(directory: &Path, count: usize) -> Result<(Vec<bool>, Vec<boo
         // The hybrid splits on the canonical form's length, as `read_rows` gives it.
         for_each_numeric_row(&path, |line, key, value| {
             let index = checked_id(&path, line, value, count)?;
-            let side = if crate::normalization::nfc(key).len() <= SPLIT_BYTES {
-                &mut stored
+            let by_key = if crate::normalization::nfc(key).len() > SPLIT_BYTES {
+                Stored::Never
+            } else if table == LookupTableKind::External {
+                Stored::ByHybrid
             } else {
-                &mut long
+                Stored::Always
             };
-            if let Some(slot) = side.get_mut(index) {
-                *slot = true;
+            if let Some(stored) = stored.get_mut(index) {
+                *stored = by_key.min(*stored);
             }
             Ok(())
         })?;
     }
     mark_ids(&directory.join("rules.tsv"), count, true, &mut stored)?;
-    Ok((stored, long))
+    Ok(stored)
 }
 
 fn checked_id(path: &Path, line: usize, id: u64, string_count: usize) -> Result<usize> {
@@ -362,7 +387,12 @@ fn checked_id(path: &Path, line: usize, id: u64, string_count: usize) -> Result<
         })
 }
 
-fn mark_ids(path: &Path, string_count: usize, packed_rule: bool, live: &mut [bool]) -> Result<()> {
+fn mark_ids(
+    path: &Path,
+    string_count: usize,
+    packed_rule: bool,
+    stored: &mut [Stored],
+) -> Result<()> {
     for_each_numeric_row(path, |line, _key, value| {
         let id = if packed_rule {
             value & RULE_STRING_MASK
@@ -370,8 +400,8 @@ fn mark_ids(path: &Path, string_count: usize, packed_rule: bool, live: &mut [boo
             value
         };
         let index = checked_id(path, line, id, string_count)?;
-        if let Some(slot) = live.get_mut(index) {
-            *slot = true;
+        if let Some(stored) = stored.get_mut(index) {
+            *stored = Stored::Always;
         }
         Ok(())
     })
@@ -628,7 +658,7 @@ mod tests {
             b"dead\nexact\noutside\nentity\nrule\nlong\nfar\n",
         )
         .unwrap();
-        // Past the hybrid split, both records carry their lemma: "long", "far".
+        // Only keys past the hybrid split name "long" and "far".
         write_file(&directory.join("exact.tsv"), b"categorically\t5\ncats\t1\n").unwrap();
         write_file(&directory.join("lower.tsv"), b"").unwrap();
         write_file(
@@ -645,12 +675,16 @@ mod tests {
         .unwrap();
 
         let mut strings = StringTable::normalise(&strings_path, &strings_path).unwrap();
-        assert_eq!(stored_string_count(directory, strings.len()).unwrap(), 5);
+        let kept = |strings: &StringTable| {
+            [Codec::Hybrid, Codec::Inline]
+                .map(|external| stored_string_count(directory, strings.len(), external).unwrap())
+        };
+        assert_eq!(kept(&strings), [5, 5]);
         let plan = plan_compaction(directory, &strings).unwrap().unwrap();
         apply_compaction(directory, &mut strings, &plan).unwrap();
         assert_eq!(
             read_to_string(&strings_path).unwrap(),
-            "exact\noutside\nentity\nrule\nlong\nfar\n"
+            "exact\nentity\nrule\noutside\nlong\nfar\n"
         );
         assert_eq!(
             read_to_string(&directory.join("exact.tsv")).unwrap(),
@@ -658,18 +692,18 @@ mod tests {
         );
         assert_eq!(
             read_to_string(&directory.join("external.tsv")).unwrap(),
-            "outside\t1\nunreachable\t5\n"
+            "outside\t3\nunreachable\t5\n"
         );
         assert_eq!(
             read_to_string(&directory.join("entities.tsv")).unwrap(),
-            "0Name\t2\n"
+            "0Name\t1\n"
         );
         assert_eq!(
             read_to_string(&directory.join("rules.tsv")).unwrap(),
-            format!("0s\t{}\n", (2_u64 << 56) | (1_u64 << 48) | 3)
+            format!("0s\t{}\n", (2_u64 << 56) | (1_u64 << 48) | 2)
         );
         // The stored strings now form the prefix a pruned bundle keeps.
-        assert_eq!(stored_string_count(directory, strings.len()).unwrap(), 4);
+        assert_eq!(kept(&strings), [4, 3]);
         assert!(plan_compaction(directory, &strings).unwrap().is_none());
     }
 }

@@ -163,18 +163,19 @@ def test_rich_batch_distinguishes_every_token_fallback_class(tmp_path: Path) -> 
 
 class _Token(str):
     __slots__ = ("__weakref__", "answer")
-    answer: udlex.LemmaInfo
+    answer: udlex.LemmaInfo | list[str]
 
 
 def test_a_token_that_keeps_its_answer_is_freed(tmp_path: Path) -> None:
     lexicon = _entity_lexicon(tmp_path / "en_test")
-    one, row = _Token("§§§"), _Token("§§§")
+    one, row, listed = (_Token("§§§") for _ in range(3))
     one.answer = lexicon.lemma(one, info=True)
     (row.answer,) = lexicon.lemmatize([row], info=True)
-    seen = [weakref.ref(one), weakref.ref(row)]
-    del one, row
+    listed.answer = lexicon.lemmatize([listed])
+    seen = [weakref.ref(one), weakref.ref(row), weakref.ref(listed)]
+    del one, row, listed
     gc.collect()
-    assert [token() for token in seen] == [None, None]
+    assert [token() for token in seen] == [None, None, None]
 
 
 def test_entity_protection_provenance_and_batch_masks(tmp_path: Path) -> None:

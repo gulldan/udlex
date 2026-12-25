@@ -6,12 +6,13 @@
 //! Each table is compiled from a sorted TSV into one codec: a **double array**
 //! (`.da`, fastest, sparse), a `fst::Map` (`.map`, roughly ten times smaller
 //! at 4–7x the probe cost), an **inline** acceptor (`.inline`, keys
-//! `form 0x00 varint(cut) suffix`, no string table) or `hybrid` (see
-//! [`table`]). [`compile`] weighs the bytes an automaton saves against the
-//! table's measured probe traffic and records the choice under `codecs`.
+//! `form 0x00 varint(cut) suffix`, no string table) for a large `external`, or
+//! `hybrid` for a small one and the hot `exact` and `lower` (see [`table`]).
+//! Between the first three [`compile`] weighs the bytes an automaton saves
+//! against the table's measured probe traffic; `codecs` records every choice.
 //!
 //! A packed suffix rule is 64 bits wide, so `rules.da` stores an index into
-//! `rules.values`, a flat array of little-endian `u64`.
+//! `rules.values`, a flat array of little-endian `u64` with no value twice.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -163,14 +164,20 @@ const OFFSET_WIDTH: usize = size_of::<u32>();
 /// The variant whose tables are empty by design.
 const IDENTITY: &str = "identity";
 
-/// The byte separating the form from the payload in an inline-codec key;
-/// [`build_inline`] refuses the codec if a form contains NUL.
+/// The byte separating the form from the payload in an inline-codec key; no form
+/// contains it.
 const SEP: u8 = 0;
 
 /// How many bytes of double array one unit of probe traffic is worth: a table
 /// probed by every token may cost up to 10 MB extra as a double array.
 #[cfg(feature = "train")]
 const AUTOMATON_BYTES_PER_PROBE_SHARE: f64 = 10e6;
+
+/// How many words of an external table one unit of probe traffic keeps in a
+/// `hybrid`. While a cache holds it, it answers sooner than an automaton, but it
+/// takes many times its room.
+#[cfg(feature = "train")]
+const HYBRID_WORDS_PER_PROBE_SHARE: f64 = 131_072.0;
 
 /// The probe share assumed for `lower` and `external` when the bundle
 /// records none; a paradigm-seeded lexicon misses more of running text.
@@ -199,7 +206,7 @@ pub use catalog::{Language, catalog, languages, load};
 pub use layered::{LayeredLexicon, RuntimeLexicon};
 pub use metadata::{CandidateRecord, FileIntegrity, Meta, SelectionRecord};
 pub use runtime::{Embedded, Lexicon};
-pub use table::Bytes;
+pub use table::{BLOCK, Bytes};
 
 #[cfg(feature = "train")]
 pub use generation::{Compiled, GenerationWriter, compile, prune, render_meta};
@@ -211,7 +218,7 @@ use metadata::validate_meta;
 #[cfg(feature = "train")]
 use runtime::fst_error;
 #[cfg(feature = "train")]
-pub use runtime::{GUESSER_FILE, NEIGHBOURS_FILE, file_integrity};
+pub use runtime::{GUESSER_FILE, MODEL_FILES, NEIGHBOURS_FILE, USUAL_TAGS_FILE, file_integrity};
 use runtime::{expected_file, map_verified_file};
 #[cfg(feature = "train")]
 use runtime::{read_metadata, resolve_generation};

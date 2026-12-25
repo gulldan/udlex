@@ -4,6 +4,7 @@ use crate::guesser::Guesser;
 use crate::neighbours::Neighbours;
 use crate::probe::{self, Answer, Options};
 use crate::rule::{CaseAction, Rule};
+use crate::usual_tags::UsualTags;
 
 use super::{MAX_SUFFIX_LENGTH, Tables, Thresholds, Variant};
 
@@ -17,6 +18,7 @@ pub struct View<'a> {
     surface_case: bool,
     guesser: Option<&'a Guesser>,
     neighbours: Option<&'a Neighbours>,
+    usual_tags: Option<&'a UsualTags>,
 }
 
 impl<'a> View<'a> {
@@ -30,6 +32,7 @@ impl<'a> View<'a> {
             surface_case: false,
             guesser: None,
             neighbours: None,
+            usual_tags: None,
         }
     }
 
@@ -39,9 +42,15 @@ impl<'a> View<'a> {
         self
     }
 
-    /// Lets the neighbours choose where [`super::score`] knows them.
-    pub(crate) const fn with_neighbours(mut self, neighbours: Option<&'a Neighbours>) -> Self {
+    /// Lets the neighbours choose where [`super::score`] knows them, by the usual tags
+    /// where there are any.
+    pub(crate) const fn with_neighbours(
+        mut self,
+        neighbours: Option<&'a Neighbours>,
+        usual_tags: Option<&'a UsualTags>,
+    ) -> Self {
         self.neighbours = neighbours;
+        self.usual_tags = usual_tags;
         self
     }
 
@@ -73,7 +82,7 @@ impl<'a> View<'a> {
         &'t self,
         token: &'t str,
         sentence_initial: bool,
-        beside: impl FnOnce() -> (&'t str, &'t str),
+        beside: impl FnOnce() -> [&'t str; 4],
     ) -> Cow<'t, str> {
         let answer = self.answer(token, sentence_initial);
         let Some(lemma) = probe::chosen_beside(self, token, beside) else {
@@ -157,6 +166,10 @@ impl probe::Tables for View<'_> {
 
     fn neighbours(&self) -> Option<&Neighbours> {
         self.neighbours
+    }
+
+    fn usual_tags(&self) -> Option<&UsualTags> {
+        self.usual_tags
     }
 
     fn is_empty(&self) -> bool {

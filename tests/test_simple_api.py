@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import json
+import operator
+import random
 import re
 import subprocess
 import sys
 import threading
 import time
 import warnings
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -18,7 +22,7 @@ import pytest
 import udlex
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Sequence
 
 
 def _bundle(tmp_path: Path, write_lexicon: Callable[..., None]) -> Path:
@@ -71,6 +75,113 @@ def test_answers_reuse_string_objects(
         assert first[0] is first[3] is second[0] is lexicon.lemma("котами")
     assert lexicon.lemmatize(["Котами"], sentence_initial=[True]) == ["кот"]
     assert lexicon.lemma_span("ладоге") == "ладога"
+
+
+class _Word(str):
+    """A token whose class may say anything about its text."""
+
+    __slots__ = ()
+
+
+def test_a_str_of_any_kind_is_read_letter_by_letter(
+    tmp_path: Path, write_lexicon: Callable[..., None]
+) -> None:
+    """Python keeps one, two or four bytes to a letter, by the widest one."""
+    alphabets = (
+        "abyz019-'",
+        "az\x80éßÿ",
+        "ž\u0100жщ\u07ff",
+        "azéžж",
+        "\u0800漢語ไ\uffffza é",
+        "\U00010000𐌲\U0010ffff語жa",
+    )
+    generator = random.Random(1)  # noqa: S311 - no secret
+    words = {
+        "".join(generator.choices(alphabet, k=length)).strip()
+        for alphabet in alphabets
+        for length in [*range(1, 20), *range(30, 36), 64, 65, 300] * 3
+    }
+    forms = {word: f"{word}*" for word in sorted(words - {""})}
+    write_lexicon(
+        tmp_path / "xx_kinds",
+        name="xx_kinds",
+        iso639_3="xxa",
+        language="Kinds",
+        forms=forms,
+    )
+    lexicon = udlex.load(tmp_path, "xxa")
+    lemmas = list(forms.values())
+    for kind in (str, _Word, str):
+        tokens = [kind("".join(word)) for word in forms]
+        infos = lexicon.lemmatize(tokens, info=True)
+        assert lexicon.lemmatize(tokens) == lemmas
+        assert [info.lemma for info in infos] == lemmas
+        assert [lexicon.lemma(token) for token in tokens] == lemmas
+        assert lexicon.lemmatize_many([[token] for token in tokens]) == [
+            [lemma] for lemma in lemmas
+        ]
+    assert lexicon.lemmatize(["", _Word(), "\0"]) == ["", "", "\0"]
+    long = ["ж", "ж" * 5_000, "ж"]
+    assert lexicon.lemmatize(long, protected=[True] * 3) == long
+
+
+def test_a_token_that_is_no_text_is_refused_wherever_it_stands(
+    tmp_path: Path, write_lexicon: Callable[..., None]
+) -> None:
+    """The error is Python's own; the list, and the strings in it, stay as they were."""
+    lexicon = udlex.load(_bundle(tmp_path, write_lexicon), "rus")
+    refused: list[tuple[Any, type[Exception]]] = [
+        (None, TypeError),
+        (b"cats", TypeError),
+        ("\ud800", UnicodeEncodeError),
+        ("жук\udfff", UnicodeEncodeError),
+        ("𐌲\ud83d\ude00", UnicodeEncodeError),
+        (_Word("\ud800"), UnicodeEncodeError),
+    ]
+    for token, error in refused:
+        with pytest.raises(error):
+            lexicon.lemma(token)
+        for length, place in ((1, 0), (200, 100), (17_000, 16_384), (17_000, 16_999)):
+            tokens: Any = ["Котами".lower() for _ in range(length)]
+            tokens[place] = token
+            before, held = list(tokens), sys.getrefcount(tokens[place // 2])
+            for ask in (lexicon.lemmatize, lambda row: lexicon.lemmatize_many([row])):
+                with pytest.raises(error):
+                    ask(tokens)
+            assert all(map(operator.is_, tokens, before))
+            now = sys.getrefcount(tokens[place // 2])
+            assert length == 1 or now == held
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="limits the address space")
+def test_a_word_without_the_memory_for_it_is_an_error(
+    tmp_path: Path, write_lexicon: Callable[..., None]
+) -> None:
+    """The process goes on, and so does the lexicon."""
+    bundle = _bundle(tmp_path, write_lexicon)
+    code = """
+import resource, sys
+import udlex
+lexicon = udlex.load(sys.argv[1], "rus")
+word, limit = "ж" * 60_000_000, resource.getrlimit(resource.RLIMIT_AS)
+with open("/proc/self/statm") as pages:
+    used = int(pages.read().split()[0]) * resource.getpagesize()
+resource.setrlimit(resource.RLIMIT_AS, (used + 60_000_000, limit[1]))
+for ask in (lexicon.lemma, lambda one: lexicon.lemmatize([one])):
+    try:
+        ask(word)
+    except MemoryError:
+        print("no memory")
+resource.setrlimit(resource.RLIMIT_AS, limit)
+print(lexicon.lemma("котами"))
+"""
+    done = subprocess.run(  # noqa: S603 - this Python
+        [sys.executable, "-c", code, str(bundle)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode, done.stdout) == (0, "no memory\nno memory\nкот\n"), done
 
 
 def test_tokens_may_come_in_an_array_or_a_table_column(
@@ -336,8 +447,11 @@ def test_path_objects_are_taken_wherever_a_path_is(tmp_path: Path) -> None:
     assert lexicon.lemmatize(["cats", "mice"]) == ["cat", "mouse"]
 
 
-@pytest.fixture
-def ambiguous(tmp_path: Path) -> Path:
+def learned_russian(
+    path: Path,
+    *words: dict[str, list[str]],
+    paradigms: Sequence[tuple[str, Path, bool, bool]] = (),
+) -> Path:
     """A lexicon that has learned when `стали` is a verb and when a noun."""
     verb = {
         "tokens": ["Они", "стали", "ждать"],
@@ -349,23 +463,77 @@ def ambiguous(tmp_path: Path) -> Path:
         "lemmas": ["из", "сталь"],
         "upos": ["ADP", "NOUN"],
     }
-    train = tmp_path / "train.jsonl"
-    train.write_text(
-        "".join(json.dumps(row) + "\n" for row in [verb, verb, verb, noun, noun]),
-        encoding="utf-8",
-    )
+    rows = [verb, verb, verb, noun, noun, *words]
+    train = path.with_suffix(".jsonl")
+    train.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     udlex.build_lexicon(
-        tmp_path / "ru_context",
+        path,
         train=train,
         dev=None,
         test=None,
-        paradigms=[],
-        name="ru_context",
+        paradigms=paradigms,
+        name=path.name,
         language="Russian",
         iso639_3="rus",
         context_keys=True,
     )
-    return tmp_path / "ru_context"
+    return path
+
+
+@pytest.fixture
+def ambiguous(tmp_path: Path) -> Path:
+    return learned_russian(tmp_path / "ru_context")
+
+
+def test_a_long_text_gets_the_answers_that_its_words_get_alone(tmp_path: Path) -> None:
+    """Large enough tables remember the last words and look others up together."""
+    letters = "бвгдклмнпрст"
+    parts = itertools.product(letters, letters, letters, "ку")
+    stems = [f"{a}о{b}а{c}{d}" for a, b, c, d in parts]
+    words = [stem + ending for stem in stems for ending in ("", "ами", "овавшими")]
+    lemmas = [stem for stem in stems for _ in range(3)]
+    outside = tmp_path / "outside.tsv"
+    outside.write_text("".join(f"{word}ющий\t{word}ить\n" for word in words), "utf-8")
+    path = learned_russian(
+        tmp_path / "ru_large",
+        {"tokens": words, "lemmas": lemmas, "upos": ["NOUN"] * len(words)},
+        paradigms=[("outside", outside, False, False)],
+    )
+    text = []
+    for index, word in enumerate(words):
+        # A soft hyphen: the corpus table has the word in another spelling.
+        ambiguous = ("стали", "СТАЛИ", "ста\u00adли")[index % 4 % 3]
+        text += [("Из", "Они", "и")[index % 3], ambiguous]
+        text += [word, word.capitalize(), words[index // 7]]
+        text += [f"{word}ющийся", f"{words[index // 5]}ющий"]
+    mask = [index % 11 == 0 for index in range(len(text))]
+    kept = [index % 13 == 0 for index in range(len(text))]
+    udlex.UserDictionary(tmp_path / "user", "rus").set(words[3], "своё", reason="test")
+    for opened in (
+        partial(udlex.Lexicon, path),
+        partial(udlex.Lexicon, path, token_case="surface"),  # noqa: S106 - no password
+        partial(udlex.Lexicon, path, user_bundle=tmp_path / "user"),
+        partial(udlex.Lexicon, path, use_external=False, use_lower=False),
+    ):
+        lexicon = opened()
+        infos = lexicon.lemmatize(
+            text, sentence_initial=mask, protected=kept, info=True
+        )
+        expected = [info.lemma for info in infos]
+        assert {"сталь", "стать", words[0]} <= set(expected)
+        rows = list(zip(text, mask, kept, infos, strict=True))
+        answer = operator.attrgetter("lemma", "source")
+        for word, start, keep, info in rows[::101]:
+            place = {"sentence_initial": start, "protected": keep}
+            # One that remembers nothing.
+            alone = answer(opened().lemma(word, info=True, **place))
+            assert answer(info) == alone or info.source is udlex.Source.CONTEXT
+            assert answer(lexicon.lemma(word, info=True, **place)) == alone
+            assert lexicon.lemma(word, **place) == alone[0]
+        for _ in range(3):
+            lemmas = lexicon.lemmatize(text, sentence_initial=mask, protected=kept)
+            assert lemmas == expected
+    assert udlex.Lexicon(path).lemma(f"{words[0]}ющий") == f"{words[0]}ить"
 
 
 def test_neighbours_and_tags_choose_between_lemmas(ambiguous: Path) -> None:
@@ -376,6 +544,9 @@ def test_neighbours_and_tags_choose_between_lemmas(ambiguous: Path) -> None:
     assert lexicon.lemmatize(tokens) == ["из", "сталь"]
     assert lexicon.lemmatize(tokens, context=True) == ["из", "сталь"]
     assert lexicon.lemmatize(tokens, context=False) == ["из", "стать"]
+    # It is remembered from here on, and that nobody has asked its neighbours.
+    assert lexicon.lemma("СТАЛИ") == "стать"
+    assert lexicon.lemmatize(["Из", "СТАЛИ"]) == ["из", "сталь"]
     assert lexicon.lemmatize_many([tokens, ["Они", *tokens[1:]]]) == [
         ["из", "сталь"],
         ["они", "стать"],
@@ -390,6 +561,9 @@ def test_neighbours_and_tags_choose_between_lemmas(ambiguous: Path) -> None:
         *lexicon.lemmatize_many([tokens], info=True),
     ):
         assert [info.source.value for info in infos] == ["exact", "context"]
+    # Their lemma takes the capital of a token that the corpus has in lower case only.
+    surface = udlex.Lexicon(ambiguous, token_case="surface")  # noqa: S106 - no password
+    assert surface.lemmatize(["Из", "Стали"]) == ["из", "Сталь"]
     # Граница предложения из маски — край и для соседей.
     assert lexicon.lemmatize(tokens, sentence_initial=[True, True])[1] == "стать"
     with pytest.raises(ValueError, match="upos has 1 items, expected 2"):
@@ -406,6 +580,8 @@ def test_neighbours_change_no_answer_that_somebody_asked_for(
     lexicon = udlex.Lexicon(ambiguous, user_bundle=tmp_path / "user")
     assert lexicon.lemmatize(tokens) == ["из", "ста"]
     assert lexicon.lemmatize_many([tokens]) == [["из", "ста"]]
+    lexicon = udlex.Lexicon(ambiguous, user_bundle=tmp_path / "user", use_user=False)
+    assert lexicon.lemmatize(tokens) == ["из", "сталь"]
 
 
 def test_neighbours_reach_over_the_pieces_of_a_long_batch(ambiguous: Path) -> None:
@@ -418,6 +594,33 @@ def test_neighbours_reach_over_the_pieces_of_a_long_batch(ambiguous: Path) -> No
     )
     infos = lexicon.lemmatize(tokens, sentence_initial=mask, info=True)
     assert [info.lemma for info in infos[1:]] == ["из", "сталь"] * 25_000
+
+
+def test_the_word_but_one_counts_across_the_pieces_of_a_long_batch(
+    tmp_path: Path,
+) -> None:
+    text, lemmas, starts, rows = [], [], [], []
+    for tokens, lemma, upos in (
+        (["она", "же", "пила"], "пить", ["PRON", "PART", "VERB"]),
+        (["эта", "же", "пила"], "пила", ["DET", "PART", "NOUN"]),
+        (["пила", "же", "чай"], "пить", ["VERB", "PART", "NOUN"]),
+        (["пила", "же", "остра"], "пила", ["NOUN", "PART", "ADJ"]),
+        # The lemma of this neighbour would choose the other one.
+        (["дома", "пила"], "пить", ["ADV", "VERB"]),
+        (["дом", "пила"], "пила", ["ADJ", "NOUN"]),
+    ):
+        answers = [{"пила": lemma, "дома": "дом"}.get(word, word) for word in tokens]
+        rows.append({"tokens": tokens, "lemmas": answers, "upos": upos})
+        text += tokens
+        lemmas += answers
+        starts += [True, *[False] * (len(tokens) - 1)]
+    lexicon = udlex.Lexicon(learned_russian(tmp_path / "ru", *rows * 20))
+    # Every token of the text once stands at the border of a piece.
+    for shift in range(len(text)):
+        fill, times = ["же"] * shift, 1_100
+        mask = [True] * shift + starts * times
+        found = lexicon.lemmatize(fill + text * times, sentence_initial=mask)
+        assert found == fill + lemmas * times
 
 
 @pytest.mark.skipif(sys.version_info < (3, 15), reason="needs lazy imports")

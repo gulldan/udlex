@@ -1,43 +1,51 @@
-//! Learns a [`Guesser`]: which edits a language's words take, and what speaks
-//! for one lemma against another.
-//!
-//! Every distinct pair of the corpus is once the unknown word. Its own votes
-//! are left out then, so the weights learn from what the other words say.
+//! Learns a [`Guesser`]: how lemmas are written, and what speaks for one against another.
 
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 
 use super::Pair;
-use super::building::case_of;
-use crate::guesser::{
-    ENDINGS, Edit, Evidence, Guesser, Held, MAX_CUT, MAX_VOTES, OwnParts, accentless,
-    for_each_level, inner_parts, part_weight, section, seed, weight,
-};
+use super::letters::{self, Sample};
+use crate::guesser::choice::{self, Writer, sign, split};
+use crate::guesser::letters::Marks;
+use crate::guesser::{Guesser, TEXT, Word};
 use crate::lexicon::Bytes;
 use crate::normalization::{Casing, into_nfc, nfc};
-use crate::sections::{hash, hash_table, join, mix, offset, put_number, put_text};
+use crate::sections::{hash, hash_table, join, mix, pack};
 
-/// Passes over the pairs, and how far one step goes at first.
+/// What fewer pairs teach does more harm than good: in 42 languages, words that 40 pairs
+/// did not have got the right lemma less often than by the rules, after 80 more often.
+pub(super) const MIN_PAIRS: usize = 50;
+/// Passes over the questions, and how far one step goes at first.
 const PASSES: usize = 4;
-const RATE: f32 = 0.05;
+const RATE: f32 = 0.06;
 /// Pulls weights that nothing supports back to zero.
 const DECAY: f32 = 1e-5;
-/// More pairs add time, not accuracy; the rare words stay, as unknown words
-/// are like them.
-const MAX_EXAMPLES: usize = 400_000;
-/// An edit that one word takes is no pattern.
-const MIN_EDIT_WORDS: u32 = 2;
-/// How many lemmas one spelling without marks lists.
-const MAX_ALIKE: usize = 4;
+/// A sign stands between the parts of a lemma where one word in so many shows it, and so
+/// many words at least.
+const MARKED: usize = 200;
+const MIN_MARKED: usize = 10;
+
+/// How many words show what the signs of a lemma count.
+const MAX_HELD: usize = 5_000;
+/// Tells which words those are: one part of so many, and the next ones where it has too few.
+const HELD_OUT: u64 = 400;
+const HELD_PARTS: u64 = 6;
+/// What the signs before those of the last letters count, before a corpus says better.
+/// Learned once on the corpora of all languages.
+const USUAL_SIGNS: [f32; sign::ENDINGS] = [
+    0.84, -3.24, -0.05, -1.70, -1.66, 0.03, 0.16, 0.33, -0.07, 0.67, 0.10, 0.86, 0.87, 0.89, 0.45,
+    1.31, 0.99, 1.45, 0.98, -0.83, -0.06, -1.36, 0.03, 0.44, 0.45, 1.59, 1.49, -0.50, 0.89, -0.15,
+    0.87, -0.29, -0.26, 0.01, 0.14, 0.46, 0.32, 0.00, 0.45, 0.09, 0.00, -0.50, 0.28, -0.37, -1.11,
+    -0.44, 0.45, -0.01, -1.35, -1.69, -0.06, 0.19, 0.36, -0.06, 0.43, -0.40, -0.22, -0.34, 0.11,
+    -0.61, -1.17, -0.46, 0.10, 0.22, -0.50, -0.03, -1.07, -0.21, -0.07,
+];
 
 /// What the dictionaries say, as far as the corpus and its lemmas need it.
 #[derive(Default)]
 pub struct Dictionary {
     answers: HashMap<String, String>,
     lemmas: HashSet<u64>,
-    /// Lemmas that change when their marks and capitals go.
-    marked: Vec<String>,
 }
 
 impl Dictionary {
@@ -58,20 +66,10 @@ impl Dictionary {
                 }
             }
         }
-        let mut lemmas = HashSet::new();
-        let mut marked = Vec::new();
-        for lemma in external.values() {
-            if lemmas.insert(hash(seed::TEXT, lemma))
-                && !lemma.is_ascii()
-                && accentless(lemma, casing) != *lemma
-            {
-                marked.push(lemma.clone());
-            }
-        }
+        let lemmas = external.values().map(|lemma| hash(TEXT, lemma));
         Self {
             answers,
-            lemmas,
-            marked,
+            lemmas: lemmas.collect(),
         }
     }
 
@@ -81,407 +79,202 @@ impl Dictionary {
     }
 }
 
-/// A distinct pair of the corpus.
-struct Example {
-    form: String,
-    lowered: String,
-    lemma: String,
-    /// The lemma as the edit gives it, before compounds are divided.
-    target: String,
-    edit: Option<u32>,
-    opens: bool,
+/// How often the corpus has a pair, and whether always at the beginning of a sentence.
+struct Seen {
     count: u32,
+    opens: bool,
+}
+
+/// The pairs of the corpus, each once.
+fn count(training: &[Pair]) -> IndexMap<(String, String), Seen> {
+    let mut pairs = IndexMap::new();
+    for pair in training {
+        let key = (nfc(&pair.form).into_owned(), nfc(&pair.lemma).into_owned());
+        let seen = pairs.entry(key).or_insert(Seen {
+            count: 0,
+            opens: true,
+        });
+        bump(&mut seen.count);
+        seen.opens &= pair.sentence_initial;
+    }
+    pairs
+}
+
+/// What the corpus writes between the parts of a lemma: signs inside the lemmas of words
+/// that are without them.
+fn marks(samples: &[Sample<'_>]) -> String {
+    let enough = (samples.len() / MARKED).max(MIN_MARKED);
+    let marks = ('!'..='~').filter(char::is_ascii_punctuation);
+    let stands = marks.filter(|&mark| {
+        let shows = |sample: &&Sample<'_>| {
+            sample.lemma.trim_matches(mark).contains(mark) && !sample.form.contains(mark)
+        };
+        samples.iter().filter(shows).take(enough).count() == enough
+    });
+    stands.collect()
 }
 
 /// Learns the guesser of a corpus; `None` when the corpus teaches nothing.
-/// `boundary` is the mark the corpus writes between the parts of a compound.
-pub fn learn(
-    training: &[Pair],
-    dictionary: &Dictionary,
-    boundary: Option<char>,
-    casing: Casing,
-) -> Option<Guesser> {
-    let mut pairs: IndexMap<(String, String), (u32, bool)> = IndexMap::new();
-    for pair in training {
-        let key = (nfc(&pair.form).into_owned(), nfc(&pair.lemma).into_owned());
-        let entry = pairs.entry(key).or_insert((0, pair.sentence_initial));
-        entry.0 = entry.0.saturating_add(1);
+pub fn learn(training: &[Pair], dictionary: &Dictionary, casing: Casing) -> Option<Guesser> {
+    let pairs = count(training);
+    if pairs.len() < MIN_PAIRS {
+        return None;
     }
-    let folds = folds(pairs.keys(), casing);
-    let mut edits: IndexMap<Edit<String>, u32> = IndexMap::new();
-    let mut found = Vec::with_capacity(pairs.len());
-    for (form, lemma) in pairs.keys() {
-        let edit = between(&basis(form, folds, casing), lemma, boundary, casing);
-        if let Some(edit) = &edit {
-            bump(edits.entry(edit.clone()).or_default());
-        }
-        found.push(edit);
-    }
-    edits.retain(|_, words| *words >= MIN_EDIT_WORDS);
-    edits.sort_by(|_, left, _, right| right.cmp(left));
-
-    let mut lemma_words: IndexMap<&str, u32> = IndexMap::new();
-    for (_, lemma) in pairs.keys() {
-        bump(lemma_words.entry(lemma).or_default());
-    }
-    let mut examples: Vec<Example> = Vec::with_capacity(pairs.len());
-    for (((form, lemma), &(count, opens)), edit) in pairs.iter().zip(found) {
-        let applied = edit
-            .as_ref()
-            .filter(|_| boundary.is_some())
-            .and_then(|edit| {
-                let mut lemma = String::new();
-                edit.write(&mut lemma, &basis(form, folds, casing), form, casing)?;
-                Some(lemma)
-            });
-        examples.push(Example {
-            form: form.clone(),
-            lowered: casing.lowercase(form).into_owned(),
-            lemma: lemma.clone(),
-            target: applied.unwrap_or_else(|| lemma.clone()),
-            edit: edit.and_then(|edit| edits.get_index_of(&edit)).map(offset),
-            opens,
-            count,
-        });
-    }
-
-    let mut sections = vec![Vec::new(); section::COUNT];
-    let mut place = |number: usize, bytes: Vec<u8>| {
-        if let Some(section) = sections.get_mut(number) {
-            *section = bytes;
-        }
+    let samples = pairs.iter().map(|((form, lemma), seen)| Sample {
+        form,
+        lowered: into_nfc(casing.lowercase(form).into_owned()),
+        lemma,
+        opens: seen.opens,
+        importance: importance(seen.count),
+    });
+    let samples: Vec<_> = samples.collect();
+    let marks = marks(&samples);
+    let lemmas = pack(&lemma_slots(&samples, dictionary, &marks));
+    let learned = |samples: Vec<&Sample<'_>>, signs: &[f32]| {
+        let letters = letters::learn(samples, &marks, casing)?;
+        Some(Bytes::Owned(file(&lemmas, letters, signs)))
     };
-    let mut header = Vec::new();
-    put_number(&mut header, usize::from(folds));
-    put_number(&mut header, boundary.map_or(0, |mark| mark as usize));
-    put_number(&mut header, edits.len());
-    place(section::HEADER, header);
-    let (rows, text) = edit_rows(edits.keys());
-    place(section::EDITS, rows);
-    place(section::TEXT, text);
-    let (slots, rows) = level_rows(&examples);
-    place(section::LEVEL_SLOTS, slots);
-    place(section::LEVELS, rows);
-    place(section::LEMMA_SLOTS, lemma_slots(&lemma_words, dictionary));
-    let (slots, rows) = restored_rows(&lemma_words, dictionary, casing);
-    place(section::RESTORED_SLOTS, slots);
-    place(section::RESTORED, rows);
-    let (slots, rows) = twin_rows(&examples, casing);
-    place(section::TWIN_SLOTS, slots);
-    place(section::TWINS, rows);
-    let divided = boundary.map_or_else(Vec::new, |mark| divided_lemmas(&examples, mark));
-    let (slots, rows) = part_rows(&divided);
-    place(section::PART_SLOTS, slots);
-    place(section::PARTS, rows);
-    place(
-        section::PART_WEIGHTS,
-        vec![0; part_weight::COUNT.saturating_mul(4)],
-    );
-    let weights = weight::EDITS
-        .saturating_add(edits.len())
-        .saturating_add(weight::HASHED);
-    place(section::WEIGHTS, vec![0; weights.saturating_mul(4)]);
-
-    let file = |sections: &[Vec<u8>]| join(&sections.iter().map(|s| &**s).collect::<Vec<_>>());
-    let guesser = Guesser::open(Bytes::Owned(file(&sections)), casing)?;
-    let parts = part_weights(&guesser, &divided);
-    let learned = ranking_weights(&guesser, examples, dictionary, weights);
-    for (number, weights) in [(section::WEIGHTS, learned), (section::PART_WEIGHTS, parts)] {
-        if let Some(section) = sections.get_mut(number) {
-            *section = weights.into_iter().flat_map(f32::to_le_bytes).collect();
+    // What speaks for a lemma is learned from words that another model does not know.
+    let (mut questions, mut missing) = (Vec::new(), MAX_HELD);
+    for part in 0..HELD_PARTS {
+        if missing == 0 {
+            break;
+        }
+        let held = |sample: &&Sample<'_>| hash(HELD_OUT, &sample.lowered) % HELD_PARTS == part;
+        let (mut held, others): (Vec<_>, _) = samples.iter().partition(held);
+        shuffle(&mut held, &mut 11);
+        held.sort_by(|left, right| right.importance.total_cmp(&left.importance));
+        held.truncate(missing);
+        missing = missing.saturating_sub(held.len());
+        let writer = learned(others, &USUAL_SIGNS).and_then(|file| Writer::open(file, casing));
+        if let Some(writer) = writer {
+            questions.extend(asked(&writer, held, dictionary));
         }
     }
-    Guesser::open(Bytes::Owned(file(&sections)), casing)
+    let signs = sign_weights(questions);
+    Guesser::open(learned(samples.iter().collect(), &signs)?, casing)
+}
+
+/// The signs that speak for a lemma, and how much each is.
+type Features = Vec<(usize, f32)>;
+/// The lemmas to choose from for a word, the right one, and how much the word matters.
+type Question = (Vec<Features>, usize, f32);
+
+/// What the signs of a lemma count, learned from questions. They are few, so it is the mean
+/// of the weights over the time of learning.
+fn sign_weights(mut questions: Vec<Question>) -> Vec<f32> {
+    let mut ranker = Ranker {
+        learned: vec![0.1; sign::COUNT],
+        weights: USUAL_SIGNS.to_vec(),
+    };
+    ranker.weights.resize(sign::COUNT, 0.0);
+    let mut sums = vec![0.0_f32; sign::COUNT];
+    let mut taken = 0.0_f32;
+    let mut state = 7;
+    for _ in 0..PASSES {
+        shuffle(&mut questions, &mut state);
+        for some in questions.chunks(questions.len().div_ceil(64).max(1)) {
+            for (candidates, right, importance) in some {
+                ranker.step(candidates, *right, *importance);
+            }
+            for (sum, weight) in sums.iter_mut().zip(&ranker.weights) {
+                *sum += weight;
+            }
+            taken += 1.0;
+        }
+    }
+    if taken > 0.0 {
+        sums.into_iter().map(|sum| sum / taken).collect()
+    } else {
+        ranker.weights
+    }
+}
+
+/// What speaks for the lemmas that `writer` would choose from for words it does not know,
+/// and which one is right.
+fn asked(writer: &Writer, held: Vec<&Sample<'_>>, dictionary: &Dictionary) -> Vec<Question> {
+    let questions = held.into_iter().filter_map(|sample| {
+        let answer = dictionary.answer(sample.form, &sample.lowered);
+        let word = Word::new(sample.form, &sample.lowered, sample.opens, answer);
+        let (signs, right) = writer.signs(&word, sample.lemma)?;
+        let candidates = signs.into_iter().map(|signs| {
+            let features = signs.into_iter().map(|(sign, value)| {
+                let part = choice::scale(sign) / (choice::PARTS * choice::ONE) as f32;
+                (sign, value as f32 * part)
+            });
+            features.collect()
+        });
+        Some((candidates.collect(), right, sample.importance))
+    });
+    questions.collect()
+}
+
+/// The file of a guesser, as [`Writer`] reads it.
+fn file(lemmas: &[u8], letters: [Vec<u8>; 5], signs: &[f32]) -> Vec<u8> {
+    let [alphabet, changes, mut choices, places, rows] = letters;
+    let signs = signs.iter().enumerate().flat_map(|(sign, weight)| {
+        let parts = (weight * choice::scale(sign)).round();
+        #[expect(clippy::cast_possible_truncation, reason = "a weight too large is cut")]
+        (parts as i16).to_le_bytes()
+    });
+    let signs: Vec<u8> = signs.collect();
+    let file = |choices: &[u8], places: &[u8], rows: &[u8]| {
+        join(&[lemmas, &alphabet, &changes, choices, &signs, places, rows])
+    };
+    // The places begin with a line of the processor's cache, and so do the rows.
+    let before = file(&choices, &[], &[]).len();
+    let missing = before.next_multiple_of(64).saturating_sub(before);
+    choices.resize(choices.len().saturating_add(missing), 0);
+    file(&choices, &places, &rows)
+}
+
+/// Unknown words are like the rare ones of the corpus.
+const fn importance(count: u32) -> f32 {
+    match count {
+        1 => 1.0,
+        2 | 3 => 0.6,
+        _ => 0.25,
+    }
 }
 
 const fn bump(count: &mut u32) {
     *count = count.saturating_add(1);
 }
 
-/// Whether the corpus writes marks in its words but not in their lemmas, as for
-/// the points of Hebrew or the accents of an old edition.
-fn folds<'a>(pairs: impl Iterator<Item = &'a (String, String)>, casing: Casing) -> bool {
-    let (mut all, mut marked, mut bare) = (0_usize, 0_usize, 0_usize);
-    for (form, lemma) in pairs {
-        all = all.saturating_add(1);
-        if accentless(form, casing) != casing.lowercase(form) {
-            marked = marked.saturating_add(1);
-            let lost = accentless(lemma, casing) == casing.lowercase(lemma);
-            bare = bare.saturating_add(usize::from(lost));
-        }
-    }
-    marked > 200 && bare > (marked / 10).saturating_mul(9) && marked > all / 10
-}
-
-fn basis(form: &str, folds: bool, casing: Casing) -> String {
-    if folds {
-        into_nfc(accentless(form, casing))
-    } else {
-        casing.lowercase(form).into_owned()
-    }
-}
-
-/// The edit around the longest run of letters that the two share. A boundary
-/// that the form lacks does not end the run.
-fn between(
-    basis: &str,
-    lemma: &str,
-    boundary: Option<char>,
-    casing: Casing,
-) -> Option<Edit<String>> {
-    let form: Vec<char> = basis.chars().collect();
-    let lowered: Vec<char> = casing.lowercase(lemma).chars().collect();
-    let letters: Vec<(usize, char)> = lowered
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|(_, letter)| Some(*letter) != boundary || form.contains(letter))
-        .collect();
-    // Length of the run, and how many letters come before its end in each.
-    let (mut length, mut form_end, mut lemma_end) = (0_usize, 0_usize, 0_usize);
-    let mut runs = vec![0_usize; letters.len()];
-    for (at, letter) in form.iter().enumerate() {
-        let mut before = 0_usize;
-        for (run, (index, (_, other))) in runs.iter_mut().zip(letters.iter().enumerate()) {
-            let next = if letter == other {
-                before.saturating_add(1)
-            } else {
-                0
-            };
-            before = std::mem::replace(run, next);
-            if next > length {
-                (length, form_end, lemma_end) =
-                    (next, at.saturating_add(1), index.saturating_add(1));
+/// In how many corpus words a lemma occurs, whether a dictionary has it, and in how many
+/// words it is one of the parts that `marks` divide.
+fn lemma_slots(samples: &[Sample<'_>], dictionary: &Dictionary, marks: &str) -> Vec<u8> {
+    let marks = Marks::new(marks.chars());
+    let (mut words, mut parts) = (HashMap::new(), HashMap::new());
+    for sample in samples {
+        bump(words.entry(sample.lemma).or_default());
+        if marks != Marks::default() {
+            for part in split(sample.lemma, marks) {
+                bump(parts.entry(part).or_default());
             }
         }
     }
-    let front_cut = form_end.checked_sub(length)?;
-    let back_cut = form.len().checked_sub(form_end)?;
-    // `None` also when the two share no letter.
-    let (first, _) = letters.get(lemma_end.checked_sub(length)?)?;
-    let (last, _) = letters.get(lemma_end.checked_sub(1)?)?;
-    (front_cut <= MAX_CUT && back_cut <= MAX_CUT).then(|| Edit {
-        front_cut,
-        back_cut,
-        case: case_of(lemma, casing),
-        front: lowered.iter().take(*first).collect(),
-        back: lowered.iter().skip(last.saturating_add(1)).collect(),
-    })
-}
-
-fn edit_rows<'a>(edits: impl Iterator<Item = &'a Edit<String>>) -> (Vec<u8>, Vec<u8>) {
-    let (mut rows, mut text) = (Vec::new(), Vec::new());
-    for edit in edits {
-        for number in [
-            edit.front_cut,
-            edit.back_cut,
-            usize::from(edit.case.byte()),
-            text.len(),
-            edit.front.len(),
-            edit.back.len(),
-        ] {
-            put_number(&mut rows, number);
-        }
-        text.extend_from_slice(edit.front.as_bytes());
-        text.extend_from_slice(edit.back.as_bytes());
-    }
-    (rows, text)
-}
-
-/// Writes one row per key and the table that finds it.
-fn keyed_rows<T>(
-    rows: impl IntoIterator<Item = (u64, T)>,
-    mut write: impl FnMut(&mut Vec<u8>, T),
-) -> (Vec<u8>, Vec<u8>) {
-    let (mut slots, mut bytes) = (Vec::new(), Vec::new());
-    for (key, row) in rows {
-        slots.push((key, offset(bytes.len())));
-        write(&mut bytes, row);
-    }
-    (hash_table(&mut slots), bytes)
-}
-
-/// How many words vote at every ending and beginning, and for which edits.
-fn level_rows(examples: &[Example]) -> (Vec<u8>, Vec<u8>) {
-    let mut levels: IndexMap<u64, (u32, Vec<(u32, u32)>)> = IndexMap::new();
-    for example in examples {
-        for_each_level(&example.lowered, |_, key| {
-            let (total, votes) = levels.entry(key).or_default();
-            bump(total);
-            if let Some(edit) = example.edit {
-                match votes.iter_mut().find(|vote| vote.0 == edit) {
-                    Some((_, count)) => bump(count),
-                    None => votes.push((edit, 1)),
-                }
-            }
-        });
-    }
-    keyed_rows(levels, |bytes, (total, mut votes)| {
-        votes.sort_unstable_by_key(|&(edit, count)| (std::cmp::Reverse(count), edit));
-        votes.truncate(MAX_VOTES);
-        put_number(bytes, total as usize);
-        put_number(bytes, votes.len());
-        for (edit, count) in votes {
-            put_number(bytes, edit as usize);
-            put_number(bytes, count as usize);
-        }
-    })
-}
-
-/// In how many corpus words a lemma occurs, and whether a dictionary has it.
-fn lemma_slots(words: &IndexMap<&str, u32>, dictionary: &Dictionary) -> Vec<u8> {
     let mut lemmas: HashMap<u64, u32> = dictionary.lemmas.iter().map(|&key| (key, 8)).collect();
-    for (lemma, &count) in words {
-        let value = lemmas.entry(hash(seed::TEXT, lemma)).or_default();
-        *value |= count.min(7);
+    for (counts, shift) in [(words, 0), (parts, 4)] {
+        for (text, count) in counts {
+            *lemmas.entry(hash(TEXT, text)).or_default() |= count.min(7) << shift;
+        }
     }
     hash_table(&mut lemmas.into_iter().collect::<Vec<_>>())
-}
-
-/// Known lemmas under their spelling without marks and capitals.
-fn restored_rows(
-    words: &IndexMap<&str, u32>,
-    dictionary: &Dictionary,
-    casing: Casing,
-) -> (Vec<u8>, Vec<u8>) {
-    let mut alike: IndexMap<String, Vec<(&str, u32)>> = IndexMap::new();
-    for (&lemma, &count) in words {
-        let bare = accentless(lemma, casing);
-        if bare != lemma {
-            alike.entry(bare).or_default().push((lemma, count));
-        }
-    }
-    for lemma in &dictionary.marked {
-        if !words.contains_key(&**lemma) {
-            let bare = accentless(lemma, casing);
-            alike.entry(bare).or_default().push((lemma, 0));
-        }
-    }
-    let rows = alike
-        .into_iter()
-        .map(|(bare, lemmas)| (hash(seed::TEXT, &bare), lemmas));
-    keyed_rows(rows, |bytes, mut lemmas| {
-        lemmas.sort_unstable_by_key(|&(lemma, count)| (std::cmp::Reverse(count), lemma));
-        lemmas.truncate(MAX_ALIKE);
-        put_number(bytes, lemmas.len());
-        for (lemma, _) in lemmas {
-            put_text(bytes, lemma);
-        }
-    })
-}
-
-/// Lemmas of the corpus words under the words' spelling without marks.
-fn twin_rows(examples: &[Example], casing: Casing) -> (Vec<u8>, Vec<u8>) {
-    let mut twins: IndexMap<String, Vec<(&str, u32)>> = IndexMap::new();
-    for example in examples {
-        let lemmas = twins.entry(accentless(&example.form, casing)).or_default();
-        match lemmas.iter_mut().find(|entry| entry.0 == example.lemma) {
-            Some((_, count)) => bump(count),
-            None => lemmas.push((&example.lemma, 1)),
-        }
-    }
-    let rows = twins
-        .into_iter()
-        .map(|(bare, lemmas)| (hash(seed::TEXT, &bare), lemmas));
-    keyed_rows(rows, |bytes, mut lemmas| {
-        let total: u32 = lemmas.iter().map(|entry| entry.1).sum();
-        lemmas.sort_unstable_by_key(|&(lemma, count)| (std::cmp::Reverse(count), lemma));
-        lemmas.truncate(MAX_ALIKE);
-        put_number(bytes, total as usize);
-        put_number(bytes, lemmas.len());
-        for (lemma, count) in lemmas {
-            put_number(bytes, count as usize);
-            put_text(bytes, lemma);
-        }
-    })
-}
-
-/// The parts of every lemma, as the splitter will have to find them: an edit
-/// may already bring a boundary along, and what lies between is split alone.
-fn divided_lemmas(examples: &[Example], mark: char) -> Vec<Vec<&str>> {
-    let mut divided = Vec::new();
-    for example in examples {
-        if example.target.replace(mark, "") != example.lemma.replace(mark, "") {
-            continue;
-        }
-        let mut parts = inner_parts(&example.lemma, mark).into_iter();
-        for given in inner_parts(&example.target, mark) {
-            let (mut length, mut inside) = (0_usize, Vec::new());
-            while length < given.len()
-                && let Some(part) = parts.next()
-            {
-                length = length.saturating_add(part.len());
-                inside.push(part);
-            }
-            if length != given.len() {
-                break;
-            }
-            divided.push(inside);
-        }
-    }
-    divided
-}
-
-/// How often a text is a first part, a last part and a word of one part.
-fn part_rows(divided: &[Vec<&str>]) -> (Vec<u8>, Vec<u8>) {
-    let mut counts: IndexMap<&str, [u32; 3]> = IndexMap::new();
-    for parts in divided {
-        let Some((last, front)) = parts.split_last() else {
-            continue;
-        };
-        for part in front {
-            let [first, ..] = counts.entry(part).or_default();
-            bump(first);
-        }
-        let [_, back, whole] = counts.entry(last).or_default();
-        bump(if front.is_empty() { whole } else { back });
-    }
-    let rows = counts
-        .into_iter()
-        .map(|(part, counts)| (hash(seed::TEXT, part), counts));
-    keyed_rows(rows, |bytes, counts| {
-        for count in counts {
-            put_number(bytes, count as usize);
-        }
-    })
-}
-
-/// The features of a candidate, for a trainer to weigh.
-#[derive(Clone, Default)]
-struct Features(Vec<(u32, f32)>);
-
-impl Evidence for Features {
-    fn add(&mut self, _guesser: &Guesser, weight: usize, value: f32) {
-        self.0.push((offset(weight), value));
-    }
-
-    fn join(&mut self, other: &Self) {
-        self.0.extend_from_slice(&other.0);
-    }
 }
 
 /// A log-linear ranker whose steps shrink where it has learned most.
 struct Ranker {
     weights: Vec<f32>,
     learned: Vec<f32>,
-    rate: f32,
 }
 
 impl Ranker {
-    fn new(weights: usize, rate: f32) -> Self {
-        Self {
-            weights: vec![0.0; weights],
-            learned: vec![1e-3; weights],
-            rate,
-        }
-    }
-
     fn score(&self, features: &Features) -> f32 {
-        features
-            .0
+        let weights = features
             .iter()
-            .filter_map(|&(number, value)| Some(self.weights.get(number as usize)? * value))
-            .sum()
+            .filter_map(|&(sign, value)| Some(self.weights.get(sign)? * value));
+        weights.sum()
     }
 
     /// Moves the weights towards the candidate at `correct`.
@@ -495,14 +288,13 @@ impl Ranker {
             if error.abs() < 1e-4 {
                 continue;
             }
-            for &(number, value) in &features.0 {
-                let number = number as usize;
+            for &(sign, value) in features {
                 if let (Some(weight), Some(learned)) =
-                    (self.weights.get_mut(number), self.learned.get_mut(number))
+                    (self.weights.get_mut(sign), self.learned.get_mut(sign))
                 {
                     let slope = error.mul_add(value, DECAY * *weight);
                     *learned = slope.mul_add(slope, *learned);
-                    *weight -= self.rate * slope / learned.sqrt();
+                    *weight -= RATE * slope / learned.sqrt();
                 }
             }
         }
@@ -510,103 +302,13 @@ impl Ranker {
 }
 
 /// A fixed order that looks random, so that a build repeats byte for byte.
-fn shuffle<T>(items: &mut [T], state: &mut u64) {
+pub(super) fn shuffle<T>(items: &mut [T], state: &mut u64) {
     for last in (1..items.len()).rev() {
         *state = mix(*state, last as u64);
         let other = state.checked_rem((last as u64).saturating_add(1));
         let other = other.and_then(|other| usize::try_from(other).ok());
         items.swap(last, other.unwrap_or(last));
     }
-}
-
-fn ranking_weights(
-    guesser: &Guesser,
-    mut examples: Vec<Example>,
-    dictionary: &Dictionary,
-    weights: usize,
-) -> Vec<f32> {
-    let mut ranker = Ranker::new(weights, RATE);
-    // A frequent ending is worth trusting before anything is learned.
-    if let Some(shares) = ranker
-        .weights
-        .get_mut(weight::SHARE..weight::SHARE.saturating_add(ENDINGS))
-    {
-        shares.fill(0.2);
-    }
-    let mut state = 3;
-    shuffle(&mut examples, &mut state);
-    examples.sort_by_key(|example| example.count.min(4));
-    examples.truncate(MAX_EXAMPLES);
-    for _ in 0..PASSES {
-        shuffle(&mut examples, &mut state);
-        for example in &examples {
-            let answer = dictionary.answer(&example.form, &example.lowered);
-            let word = guesser.word(&example.form, &example.lowered, example.opens, answer);
-            let held = Held {
-                edit: example.edit,
-                lemma: &example.lemma,
-            };
-            let candidates = guesser.candidates::<Features>(&word, Some(held));
-            let (features, Some(correct)) = candidates.into_evidence(&example.target) else {
-                continue;
-            };
-            // Unknown words are like the rare ones of the corpus.
-            let importance = match example.count {
-                1 => 1.0,
-                2 | 3 => 0.6,
-                _ => 0.25,
-            };
-            ranker.step(&features, correct, importance);
-        }
-    }
-    ranker.weights
-}
-
-/// Weighs the splits of the compounds of the corpus against the right ones.
-fn part_weights(guesser: &Guesser, divided: &[Vec<&str>]) -> Vec<f32> {
-    let mut ranker = Ranker::new(part_weight::COUNT, 0.1);
-    for _ in 0..3 {
-        for parts in divided {
-            for index in 0..parts.len() {
-                let rest = parts.get(index..).unwrap_or_default();
-                let (Some(first), Some(last), text) = (rest.first(), rest.last(), rest.concat())
-                else {
-                    continue;
-                };
-                let own = OwnParts(if parts.len() == 1 {
-                    [None, None, Some(&*text)]
-                } else {
-                    [(rest.len() > 1).then_some(*first), Some(*last), None]
-                });
-                let wanted = (rest.len() > 1).then_some(first.len());
-                let mut candidates = Vec::new();
-                let mut correct = None;
-                let splits = text.char_indices().skip(1).map(|(at, _)| Some(at));
-                for split in std::iter::once(None).chain(splits) {
-                    let mut features = Features::default();
-                    let possible = guesser.weigh_split(
-                        &text,
-                        split,
-                        index == 0,
-                        Some(&own),
-                        |number, value| {
-                            features.0.push((offset(number), value));
-                        },
-                    );
-                    if possible {
-                        if split == wanted {
-                            correct = Some(candidates.len());
-                        }
-                        candidates.push(features);
-                    }
-                }
-                if let Some(correct) = correct {
-                    ranker.step(&candidates, correct, 1.0);
-                }
-            }
-        }
-    }
-    ranker.weights
 }
 
 /// Replaces the answers of the dictionaries by what the guesser makes of them,
@@ -617,7 +319,7 @@ pub fn reconsider(guesser: &Guesser, external: &mut IndexMap<String, String>, ca
             continue;
         }
         let lowered = casing.lowercase(form);
-        let word = guesser.word(form, &lowered, false, Some((lemma, true)));
+        let word = Word::new(form, &lowered, false, Some((lemma, true)));
         if let Some(better) = guesser.best(&word)
             && better != *lemma
         {

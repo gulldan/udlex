@@ -40,6 +40,7 @@ from common import (
 )
 
 import udlex
+from udlex.bundle import FORMAT_VERSION, MIN_CORE_RELEASE
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -155,7 +156,7 @@ def table_parts(
         if "/.generations/" in path:
             files.setdefault(name.split(".", 1)[0], []).append(name)
     corpus, sources = entry["corpus"], entry["dictionaries"]
-    tables = ("exact", "lower", "rules", "entities", "neighbours")
+    tables = ("exact", "lower", "rules", "entities", "neighbours", "usual_tags")
     learned = [k for k in tables if k in files]
     rows = {
         k: n for k in learned if (n := entry["build"]["entries"].get(k)) is not None
@@ -292,7 +293,7 @@ def notice(entry: dict, conditions: str | None) -> bytes:
                 lines.append(f"Special conditions: {conditions}")
         elif part["part"] == "shared":
             lines.append(
-                "The string pool holds the lemmas of every part; meta.json holds"
+                "The string pool may hold lemmas of every part; meta.json holds"
                 " table counts and the selection evidence; guesser.bin, where there is"
                 " one, counts the lemmas of every part. Combined licenses: "
                 + ", ".join(part["licenses_combined"])
@@ -371,7 +372,7 @@ def write_wheel(
     info = f"{dist}-{version}.dist-info"
     manifest = {
         "distribution": dist,
-        "format_version": 5,
+        "format_version": FORMAT_VERSION,
         "language_aliases": {},
         "lexicons": [
             {"config": iso, "generation": entry["compiled_generation"], "iso639_3": iso}
@@ -390,7 +391,7 @@ def write_wheel(
     data[f"{info}/METADATA"] = (
         f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n"
         f"Summary: {entry['language']} dictionary for udlex{terms}\n"
-        f"Requires-Python: >=3.11\nRequires-Dist: udlex (>=1.0.0,<2)\n"
+        f"Requires-Python: >=3.11\nRequires-Dist: udlex (>={MIN_CORE_RELEASE},<2)\n"
         f"License-Expression: {entry['license']}\n"
         + "".join(f"License-File: {f}\n" for f in sorted(docs))
         + "Description-Content-Type: text/markdown\n\n"
@@ -547,7 +548,7 @@ def package_one(iso: str, row: dict, work: Path, out: Path, commit: str) -> dict
         "language": row["language"],
         "distribution": f"udlex-dict-{iso}" + ("-nc" if noncommercial else ""),
         "dictionary_version": policy["dictionary_version"],
-        "bundle_format": 5,
+        "bundle_format": FORMAT_VERSION,
         "license": spdx,
         "noncommercial": noncommercial,
         "requires_license_review": bool(

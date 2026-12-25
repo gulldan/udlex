@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import itertools
 import json
 import os
 import sys
@@ -144,16 +145,16 @@ def test_piped_words_are_answered_together_unless_somebody_waits(
             context: bool | None,
             **_: object,
         ) -> list[str]:
-            # The words before and after come along.
-            calls.append((len(words) - 2, context))
+            calls.append((len(words), context))
             # Every word here stands after a blank line.
             assert sentence_initial == [True] * len(words)
             return words
 
     monkeypatch.setattr("udlex._cli_commands._udlex.Lexicon", Lexicon)
     for line_buffering, expected in (
-        (True, [(1, False)] * 600),
-        (False, [(256, None), (256, None), (88, None)]),
+        # The word before comes along, or two on each side.
+        (True, [(1, False)] + [(2, False)] * 599),
+        (False, [(256 + 2, None), (2 + 256 + 2, None), (2 + 88, None)]),
     ):
         calls.clear()
         output = io.TextIOWrapper(io.BytesIO(), line_buffering=line_buffering)
@@ -213,6 +214,50 @@ def test_piped_words_see_their_neighbours_across_batches(
     assert main(bundled) == 0
     output.seek(0)
     assert output.read() == "one\n" * 255 + "a\nsaw\n\nsee\n"
+
+
+def test_piped_words_see_two_words_beyond_their_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = []
+    # The word between is another one each time: only the far one tells what is right.
+    for between in map("".join, itertools.product("bdfg", "aeiou", "klmn")):
+        for far, tag, lemma in (("one", "PRON", "see"), ("a", "DET", "saw")):
+            row = {
+                "tokens": [far, between, "saw"],
+                "lemmas": [far, between, lemma],
+                "upos": [tag, "X", "VERB" if lemma == "see" else "NOUN"],
+            }
+            rows += [row, {name: values[::-1] for name, values in row.items()}]
+    train = tmp_path / "train.jsonl"
+    train.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    udlex.build_lexicon(
+        tmp_path / "eng",
+        train=train,
+        dev=None,
+        test=None,
+        paradigms=[],
+        name="eng",
+        language="English",
+        iso639_3="eng",
+        context_keys=True,
+    )
+    lexicon = udlex.Lexicon(tmp_path / "eng", use_user=False)
+    sentences = [[far, "x", "saw"] for far in ("one", "a")]
+    sentences += [sentence[::-1] for sentence in sentences]
+    told = [["one", "x", "see"], ["a", "x", "saw"]]
+    told += [lemmas[::-1] for lemmas in told]
+    assert [lexicon.lemmatize(sentence) for sentence in sentences] == told
+    # The border after 256 words lies at every place of every sentence once.
+    for sentence, lemmas in zip(sentences, told, strict=True):
+        for before in range(3):
+            words = ["x"] * (255 - before) + ["", *sentence, ""]
+            text = "".join(f"{word}\n" for word in words)
+            monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+            monkeypatch.setattr(sys, "stdout", output := io.TextIOWrapper(io.BytesIO()))
+            assert main(["--bundle", str(tmp_path), "lemma", "-q", "eng"]) == 0
+            output.seek(0)
+            assert output.read().split("\n")[-6:-1] == ["", *lemmas, ""]
 
 
 def test_every_input_line_gets_an_output_line(

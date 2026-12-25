@@ -9,95 +9,37 @@
 
 use std::collections::HashMap;
 
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 
 use super::corpus::{Line, lemma_of};
-use crate::format::{CONTEXT_UPOS, context_key, neighbours};
-use crate::normalization::{Casing, nfc};
-use crate::probe::context_word;
-use crate::train::{Occurrence, into_most_common, validate_key};
+use crate::format::{CONTEXT_UPOS, context_key};
+use crate::normalization::Casing;
+use crate::train::{Text, into_most_common, validate_key};
 
 /// Observations a key needs: one occurrence is as likely chance as signal.
 const MIN_SUPPORT: u64 = 2;
 
-/// One scorable token: form, lemma, UPOS tag and neighbours, as interned ids.
-struct Row {
-    form: u32,
-    lemma: u32,
-    upos: Option<u32>,
-    previous: u32,
-    next: u32,
-}
-
-/// Every token the pairs learn from, with its features.
-///
-/// Strings are interned: the corpus repeats them, and the rows of a
-/// multi-million-token treebank stay at 24 bytes each.
-pub(super) struct Observations {
-    casing: Casing,
-    strings: IndexSet<String>,
-    rows: Vec<Row>,
-}
+/// The text that the pairs come from.
+pub(super) struct Observations(Text);
 
 impl Observations {
     pub(super) fn new(casing: Casing) -> Self {
-        Self {
-            casing,
-            strings: IndexSet::new(),
-            rows: Vec::new(),
-        }
+        Self(Text::new(casing))
     }
 
-    fn intern(&mut self, text: &str) -> Option<u32> {
-        let index = match self.strings.get_index_of(text) {
-            Some(index) => index,
-            None => self.strings.insert_full(text.to_owned()).0,
-        };
-        u32::try_from(index).ok()
-    }
-
-    /// Records the tokens of one sentence that [`super::corpus`] pairs.
+    /// Records the tokens of one sentence, with the lemmas that
+    /// [`super::corpus`] pairs.
     pub(super) fn add(&mut self, sentence: &Line) {
-        let casing = self.casing;
-        for (index, form) in sentence.tokens.iter().enumerate() {
-            let Some(lemma) = lemma_of(sentence, index, form) else {
-                continue;
-            };
-            let (previous, next) = neighbours(&sentence.tokens, index, |at| at == 0);
-            let upos = sentence
-                .upos
-                .as_ref()
-                .and_then(|tags| tags.get(index))
-                .and_then(Option::as_deref);
-            let upos = upos.and_then(|tag| self.intern(tag));
-            let (Some(form), Some(lemma), Some(previous), Some(next)) = (
-                self.intern(&nfc(form)),
-                self.intern(&nfc(lemma)),
-                self.intern(&context_word(previous, casing)),
-                self.intern(&context_word(next, casing)),
-            ) else {
-                continue;
-            };
-            self.rows.push(Row {
-                form,
-                lemma,
-                upos,
-                previous,
-                next,
-            });
-        }
+        let tags = sentence.upos.as_deref().unwrap_or_default();
+        let tokens = sentence.tokens.iter().enumerate().map(|(index, form)| {
+            let upos = tags.get(index).and_then(Option::as_deref);
+            (form.as_str(), lemma_of(sentence, index, form), upos)
+        });
+        self.0.add(tokens);
     }
 
-    /// Every token with its lemma and its neighbours.
-    pub(super) fn occurrences(&self) -> impl Iterator<Item = Occurrence<'_>> + Clone {
-        self.rows.iter().filter_map(|row| {
-            Some([
-                self.string(row.form)?,
-                self.string(row.lemma)?,
-                self.string(row.previous)?,
-                self.string(row.next)?,
-            ])
-        })
+    pub(super) const fn text(&self) -> &Text {
+        &self.0
     }
 
     /// The learned `key -> lemma` rows.
@@ -108,7 +50,7 @@ impl Observations {
     /// seen, as in the exact table.
     pub(super) fn keys(&self) -> Vec<(String, String)> {
         let mut forms: IndexMap<u32, IndexMap<u32, u64>> = IndexMap::new();
-        for row in &self.rows {
+        for row in self.0.rows() {
             bump(forms.entry(row.form).or_default().entry(row.lemma));
         }
         let majority: HashMap<u32, u32> = forms
@@ -117,7 +59,7 @@ impl Observations {
             .filter_map(|(form, lemmas)| Some((form, into_most_common(lemmas)?.0)))
             .collect();
         let mut votes: IndexMap<(u32, u32), IndexMap<u32, u64>> = IndexMap::new();
-        for row in &self.rows {
+        for row in self.0.rows() {
             if let Some(upos) = row.upos
                 && majority.contains_key(&row.form)
             {
@@ -137,8 +79,8 @@ impl Observations {
             {
                 continue;
             }
-            let (Some(form), Some(upos), Some(lemma)) =
-                (self.string(form), self.string(upos), self.string(lemma))
+            let [Some(form), Some(upos), Some(lemma)] =
+                [form, upos, lemma].map(|id| self.0.string(id))
             else {
                 continue;
             };
@@ -148,12 +90,6 @@ impl Observations {
             }
         }
         keys
-    }
-
-    fn string(&self, id: u32) -> Option<&str> {
-        self.strings
-            .get_index(usize::try_from(id).ok()?)
-            .map(String::as_str)
     }
 }
 

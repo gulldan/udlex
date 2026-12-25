@@ -52,8 +52,9 @@ training split is taken.
 
 Every build with gold lemmas also learns a guesser for unknown words and a model
 that chooses between the lemmas of an ambiguous word by the words beside it. Both
-learn from train alone first and ship only if the answers on dev get better with
-them; then they learn from train and dev, like the tables.
+learn from train alone first and ship unless the answers on dev get worse with
+them, at the level of the choice of the variant (`p <= 0.01`); then they learn
+from train and dev, like the tables.
 
 The Serbian and the Sanskrit treebank use one script and most readers the other
 (Cyrillic, Devanagari), so these packages learn from every sentence in both.
@@ -87,21 +88,20 @@ Like spaCy's `meta.json`, `SOURCES.json` (also the package's entry in
 license, and for each the generation files it fills; `tables` groups the files
 by part, `part_licenses` lists the distinct licenses, and `license`, the one
 declared in the wheel's `License-Expression`, is CC-BY-NC-SA-4.0 for `-nc`
-packages and the strictest part license otherwise. The generation format
-is unchanged, so the parts are separable by row, not by file: `external` merges
-all dictionaries, each row taken from the first dictionary in the shipped
-order that holds the form, minus the forms the corpus tables answer; rows whose
-shipped lemma differs from the dictionary's (lemma adapter, compound marker,
-script guard) are counted as `changed_lemmas`. `strings.txt`/`strings.idx` are
-one string pool shared by all tables and `meta.json` holds counts and the dev
-selection evidence; both are listed as the `shared` part under the package
-license. The NOTICE has one section per part. A treebank whose README and
-LICENSE disagree, and the treebanks listed in `noncommercial_review`, count as
-non-commercial and carry `requires_license_review`. Sources with copyleft or
-unclear licenses, and the sources named in `excluded_sources`, are left out;
-both lists are configuration. Where a left-out copyleft dictionary covers a
-language with a dev split, `decision.json` records what including it would
-change on dev.
+packages and the strictest part license otherwise. The parts are separable by
+row, not by file: `external` merges all dictionaries, each row taken from the
+first dictionary in the shipped order that holds the form, minus the forms the
+corpus tables answer; rows whose shipped lemma differs from the dictionary's
+(lemma adapter, compound marker, script guard) are counted as `changed_lemmas`.
+`strings.txt`/`strings.idx` are one string pool that may hold lemmas of every
+table and `meta.json` holds counts and the dev selection evidence; both are
+listed as the `shared` part under the package license. The NOTICE has one
+section per part. A treebank whose README and LICENSE disagree, and the
+treebanks listed in `noncommercial_review`, count as non-commercial and carry
+`requires_license_review`. Sources with copyleft or unclear licenses, and the
+sources named in `excluded_sources`, are left out; both lists are
+configuration. Where a left-out copyleft dictionary covers a language with a
+dev split, `decision.json` records what including it would change on dev.
 
 Each wheel and archive holds the treebank README and LICENSE, a NOTICE with the
 attribution of every input, and `SOURCES.json` with digests, the selection

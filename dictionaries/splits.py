@@ -126,12 +126,16 @@ def fingerprint(forms: list[str]) -> bytes:
 
 
 def valid(config: str, form: str, gold: str) -> bool:
-    """Whether a gold lemma is an annotation rather than a placeholder."""
+    """Whether a gold lemma is an annotation rather than a placeholder.
+
+    Some German ones are the search pattern of the word, as ``"^[a-z].+los$"``.
+    """
     return bool(
         form
         and gold
         and form != "_"
         and gold != "_"
+        and not gold.startswith('"^')
         and (form == gold or gold not in MARKERS.get(config, ()))
     )
 

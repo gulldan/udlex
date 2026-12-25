@@ -3,13 +3,15 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use indexmap::IndexSet;
 use yada::builder::DoubleArrayBuilder;
 
+use super::super::codec::table_codec;
 use super::super::{
     Codec, DEFAULT_TRAFFIC, DEFAULT_TRAFFIC_PARADIGM, ENTITY_ENCODING, Error, FORMAT_VERSION,
-    GENERATIONS, GUESSER_FILE, Lexicon, Meta, NEIGHBOURS_FILE, NORMALIZATION, PHRASE_CODEC, Result,
-    SOURCES, VALUE_WIDTH, build_phrase_table, file_integrity, read_metadata, resolve_generation,
-    runtime_files, validate_meta,
+    GENERATIONS, Lexicon, MODEL_FILES, Meta, NORMALIZATION, PHRASE_CODEC, Result, SOURCES,
+    build_phrase_table, file_integrity, read_metadata, resolve_generation, runtime_files,
+    validate_meta,
 };
 use super::identity::{content_generation_id, render_meta};
 use super::lookup::{PreparedTable, prepare_table};
@@ -258,10 +260,10 @@ fn begin_rewrite(root: &Path) -> Result<GenerationWriter> {
 /// Compiles the sorted TSV files a build produced into lookup tables,
 /// recording each table's codec under `codecs` in `meta.json`.
 ///
-/// A current compiled generation is only validated; an older readable one is
-/// migrated by rebuilding `exact` and `lower`. Strings no compiled table
-/// stores an ID for leave `strings.txt` or move to its end, where [`prune`]
-/// cuts them.
+/// A current compiled generation is only validated. An older one gets every table
+/// anew, or, if it is of format 4, `exact` and `lower` alone. Learned models stay as
+/// they are. Strings no compiled table stores an ID for leave `strings.txt` or move
+/// to its end, where [`prune`] cuts them.
 ///
 /// # Errors
 ///
@@ -350,7 +352,7 @@ pub fn compile(directory: impl AsRef<Path>) -> Result<Compiled> {
     )?;
     copy_models(&meta, &source_directory, &staging)?;
     write_file(&staging.join("meta.json"), &render_meta(&meta))?;
-    if compiled_before && FormatRange::READ.accepts(declared) {
+    if compiled_before && declared == 4 {
         // Keep every compiled table but the hot ones; `external.tsv` cannot be
         // recompiled after inline compaction renumbered the other sources.
         let old: Meta = serde_json::from_value(meta).map_err(|source| Error::Meta {
@@ -451,8 +453,8 @@ fn delete_sources(root: &Path) -> Result<bool> {
     Ok(deleted)
 }
 
-/// Cuts the pool's tail that only long `hybrid` keys referenced: their records
-/// carry the lemma, and without sources the bundle never recompiles.
+/// Cuts the pool's tail that only long `hybrid` keys and automata of lemmas
+/// referenced: they carry the lemma, and without sources the bundle never recompiles.
 fn truncate_pool(
     sources: &Path,
     target: &Path,
@@ -464,7 +466,9 @@ fn truncate_pool(
         ["exact.", "lower.", "external."]
             .iter()
             .any(|table| file.starts_with(table))
-            && !file.ends_with(".hybrid")
+            && ![".hybrid", ".inline"]
+                .iter()
+                .any(|codec| file.ends_with(codec))
     };
     if meta.files.keys().any(names_all) {
         return Ok(());
@@ -478,7 +482,8 @@ fn truncate_pool(
             path: meta_path.clone(),
             message: "metadata declares no string count".to_owned(),
         })?;
-    let kept = stored_string_count(sources, count)?;
+    let external = table_codec(&meta.codecs, sources, "external")?;
+    let kept = stored_string_count(sources, count, external)?;
     if kept >= count {
         return Ok(());
     }
@@ -541,7 +546,7 @@ fn truncate_pool(
 /// Copies the model files, which no table is compiled from.
 fn copy_models(meta: &serde_json::Value, source: &Path, destination: &Path) -> Result<()> {
     let models = meta.get("models");
-    for name in [GUESSER_FILE, NEIGHBOURS_FILE] {
+    for name in MODEL_FILES {
         if models.and_then(|models| models.get(name)).is_some() {
             copy_regular(&source.join(name), &destination.join(name))?;
         }
@@ -597,7 +602,7 @@ fn copy_regular_with(source: &Path, destination: &Path, after_open: impl FnOnce(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(in crate::lexicon) fn copy_regular_after_open(
     source: &Path,
     destination: &Path,
@@ -719,11 +724,11 @@ fn compile_rule_table(
     entries: &mut serde_json::Map<String, serde_json::Value>,
 ) -> Result<usize> {
     let rows = read_rows(&directory.join("rules.tsv"))?;
+    let mut values = IndexSet::new();
     let keyset: Vec<(&[u8], u32)> = rows
         .iter()
-        .enumerate()
-        .map(|(index, (key, _))| {
-            u32::try_from(index)
+        .map(|(key, value)| {
+            u32::try_from(values.insert_full(*value).0)
                 .map(|index| (key.as_bytes(), index))
                 .map_err(|_| Error::Invalid {
                     path: directory.join("rules.tsv"),
@@ -740,10 +745,10 @@ fn compile_rule_table(
         u64::try_from(string_count).unwrap_or(u64::MAX).into(),
     );
     if write_trie(&directory.join("rules.da"), &keyset)? {
-        let mut packed = Vec::with_capacity(rows.len().saturating_mul(VALUE_WIDTH));
-        for (_, value) in &rows {
-            packed.extend_from_slice(&value.to_le_bytes());
-        }
+        let packed: Vec<u8> = values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
         write_file(&directory.join("rules.values"), &packed)?;
         return Ok(1);
     }
@@ -860,46 +865,141 @@ mod tests {
     }
 
     #[test]
-    fn external_compiles_as_a_hybrid_and_prune_drops_its_inline_lemmas() {
+    fn external_compiles_as_an_automaton_and_prune_drops_its_lemmas() {
         let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().join("xx_external_hybrid");
+        let root = temporary.path().join("xx_external_inline");
         publish_sparse_external(&root, "");
         let lexicon = Lexicon::open(&root).unwrap();
         assert_eq!(
             lexicon.meta().codecs.get("external").map(String::as_str),
-            Some("hybrid")
+            Some("inline")
         );
         assert_eq!(lexicon.lemma("lemma0042s", false), "lemma0042");
 
-        // Every external key is past the split, so only "known" keeps a string.
+        // The automaton names no string, so only "known" keeps one.
         assert!(prune(&root).unwrap());
         let lexicon = Lexicon::open(&root).unwrap();
         assert_eq!(lexicon.meta().entries.get("strings"), Some(&1));
         assert_eq!(lexicon.lemma("known", false), "known-lemma");
-        assert_eq!(lexicon.lemma("lemma0042s", false), "lemma0042");
+        for _ in 0..2 {
+            let words = ["lemma0042s", "known", "lemma9999s"];
+            let lemmas = ["lemma0042", "known-lemma", "lemma9999s"];
+            assert_eq!(lexicon.lemmatize(&words), lemmas);
+        }
+    }
+
+    /// Publishes a lexicon whose external table has the codec that `build` gives
+    /// it from the rows and the strings, as an earlier version would.
+    fn publish_older_external(
+        root: &Path,
+        format: u32,
+        build: impl FnOnce(&[(String, u64)], &[&str]) -> (Codec, Vec<u8>),
+    ) {
+        publish_sparse_external(root, "");
+        let directory = resolve_generation(root).unwrap().directory;
+        let rows = read_rows(&directory.join("external.tsv")).unwrap();
+        let strings = std::fs::read_to_string(directory.join("strings.txt")).unwrap();
+        let (codec, table) = build(&rows, &strings.lines().collect::<Vec<_>>());
+        let path = codec.file(&directory, "external");
+        write_file(&path, &table).unwrap();
+        let meta_path = directory.join("meta.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_str(&read_metadata(&meta_path).unwrap()).unwrap();
+        *meta.pointer_mut("/format_version").unwrap() = format.into();
+        *meta.pointer_mut("/codecs/external").unwrap() = codec.name().into();
+        let files = meta.pointer_mut("/files").unwrap();
+        let files = files.as_object_mut().unwrap();
+        files.remove("external.inline").unwrap();
+        let integrity = serde_json::to_value(file_integrity(&path).unwrap()).unwrap();
+        files.insert(format!("external.{}", codec.name()), integrity);
+        write_file(&meta_path, &render_meta(&meta)).unwrap();
+    }
+
+    /// The external table as udlex 1.0 and 1.1 write it, in format 5.
+    fn released_external(rows: &[(String, u64)], strings: &[&str]) -> (Codec, Vec<u8>) {
+        let lemma = |id| Some((*strings.get(usize::try_from(id).ok()?)?).to_owned());
+        let table = super::super::super::table::build_hybrid(rows, lemma);
+        (Codec::Hybrid, table.unwrap())
+    }
+
+    #[test]
+    fn the_external_table_of_released_versions_still_answers() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("xx_external_hybrid");
+        publish_older_external(&root, 5, released_external);
+        let lexicon = Lexicon::open(&root).unwrap();
+        for (form, lemma) in [("lemma0042s", "lemma0042"), ("known", "known-lemma")] {
+            assert_eq!(lexicon.lemma(form, false), lemma);
+        }
+        assert_eq!(lexicon.lemma("lemma9999s", false), "lemma9999s");
+    }
+
+    #[test]
+    fn compiling_a_dictionary_of_a_released_version_writes_every_table_anew() {
+        let temporary = tempfile::tempdir().unwrap();
+        let [older, today] = ["older", "today"].map(|name| temporary.path().join(name));
+        publish_older_external(&older, 5, released_external);
+        publish_sparse_external(&today, "");
+        assert!(compile(&older).unwrap().from_sources);
+        let [older, today] = [older, today].map(|root| Lexicon::open(root).unwrap());
+        assert_eq!(older.meta().files, today.meta().files);
+    }
+
+    /// An earlier udlex refuses a later number and says what to do about it, but calls
+    /// a file that it cannot read damaged. So whatever changes a file listed here
+    /// raises [`FORMAT_VERSION`] and [`MIN_CORE_RELEASE`](crate::format::MIN_CORE_RELEASE)
+    /// too, unless the released versions read the changed file.
+    #[test]
+    fn the_format_number_stands_for_the_files_of_a_large_dictionary() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("xx_large");
+        let writer = stage_sparse_external(&root, "");
+        let rule = |cut: u64| cut << 56 | 1 << 48;
+        let rules = format!("0ies\t{0}\n0oys\t{0}\n0ts\t{1}\n", rule(3), rule(1));
+        for (name, rows) in [
+            ("lower.tsv", "knowns\t7\n"),
+            ("entities.tsv", "0Known\t7\n1known\t7\n"),
+            ("rules.tsv", &rules),
+        ] {
+            write_file(&writer.directory().join(name), rows.as_bytes()).unwrap();
+        }
+        let meta_path = writer.directory().join("meta.json");
+        let meta = read_metadata(&meta_path).unwrap();
+        write_file(
+            &meta_path,
+            meta.replace("\"lookup\"", "\"full\"").as_bytes(),
+        )
+        .unwrap();
+        writer.compile_and_publish().unwrap();
+        let lexicon = Lexicon::open(&root).unwrap();
+        let files = lexicon.meta().files.iter();
+        let files: Vec<_> = files
+            .map(|(name, file)| format!("{name} {:.16}", file.sha256))
+            .collect();
+        let expected = [
+            "entities.da 16c99569c59965bc",
+            "exact.hybrid 3cb407b41f75df96",
+            "external.inline 6fe669ea9c248ab4",
+            "lower.hybrid 18031d45ef1ed969",
+            "rules.da 55222dabfe752d09",
+            "rules.values 9811aea9b81c177c",
+            "strings.idx c2338ddde0a2793e",
+            "strings.txt 0443e1bf230f4c72",
+        ];
+        assert_eq!(
+            (FORMAT_VERSION, files),
+            (6, expected.map(str::to_owned).to_vec())
+        );
     }
 
     #[test]
     fn pruning_keeps_the_strings_a_table_of_an_older_format_names() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("xx_external_map");
-        publish_sparse_external(&root, "");
-        let directory = resolve_generation(&root).unwrap().directory;
-        let table = directory.join("external.map");
-        let rows = read_rows(&directory.join("external.tsv")).unwrap();
-        let map = fst::Map::from_iter(rows).unwrap();
-        write_file(&table, map.as_fst().as_bytes()).unwrap();
-        let meta_path = directory.join("meta.json");
-        let mut meta: serde_json::Value =
-            serde_json::from_str(&read_metadata(&meta_path).unwrap()).unwrap();
-        *meta.pointer_mut("/format_version").unwrap() = 4.into();
-        *meta.pointer_mut("/codecs/external").unwrap() = "map".into();
-        let files = meta.pointer_mut("/files").unwrap();
-        let files = files.as_object_mut().unwrap();
-        files.remove("external.hybrid").unwrap();
-        let integrity = serde_json::to_value(file_integrity(&table).unwrap()).unwrap();
-        files.insert("external.map".to_owned(), integrity);
-        write_file(&meta_path, &render_meta(&meta)).unwrap();
+        publish_older_external(&root, 4, |rows, _| {
+            let map = fst::Map::from_iter(rows.iter().cloned()).unwrap();
+            (Codec::Map, map.as_fst().as_bytes().to_vec())
+        });
 
         assert!(compile(&root).unwrap().from_sources);
         assert!(prune(&root).unwrap());
