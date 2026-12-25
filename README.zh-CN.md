@@ -19,7 +19,7 @@ uv run udlex lemma eng mice were running
 
 需要 Python 3.11 或更高版本。已为 glibc 2.28 或更高版本的 Linux（x86_64、
 aarch64）、macOS（arm64、x86_64）和 Windows（x86_64）构建 wheel。在其他平台（包括
-较旧的 Linux 和 Alpine）上 uv 会从源码构建，需要 Rust 1.89 或更高版本。
+较旧的 Linux 和 Alpine）上 uv 会从源码构建，需要 Rust 1.101 或更高版本。
 
 引擎发布在 PyPI 上，词典不在。每种语言是
 [v1.1.0 发布版](https://github.com/gulldan/udlex/releases/tag/v1.1.0)中的一个独立

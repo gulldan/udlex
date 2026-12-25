@@ -22,7 +22,7 @@ uv run udlex lemma eng mice were running
 Нужен Python 3.11 или новее. Колёса собраны для Linux с glibc 2.28 или новее
 (x86_64, aarch64), macOS (arm64, x86_64) и Windows (x86_64). На других
 платформах, в том числе на старых Linux и Alpine, uv собирает пакет из
-исходников, для этого нужен Rust 1.89 или новее.
+исходников, для этого нужен Rust 1.101 или новее.
 
 Движок лежит на PyPI, словари — нет. Каждый язык — отдельное колесо в
 [релизе v1.1.0](https://github.com/gulldan/udlex/releases/tag/v1.1.0), и `uv add`

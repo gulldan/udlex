@@ -97,7 +97,7 @@ jobs:
         env:
           MATURIN_PEP517_ARGS: --locked
         run: |
-          python -m pip install maturin==1.16.0 pytest==9.2.0
+          python -m pip install maturin==1.17.0 pytest==9.2.0
           python -m pip install --no-deps --editable .
       - name: Test
         run: |

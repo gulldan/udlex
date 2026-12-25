@@ -195,10 +195,10 @@ impl GenerationWriter {
             .exists()
             .then(|| file_integrity(&inline_external))
             .transpose()?;
-        let derived = external_identity
-            .as_ref()
-            .map(|integrity| vec![("external.inline", integrity)])
-            .unwrap_or_default();
+        let derived: Vec<_> = external_identity
+            .iter()
+            .map(|integrity| ("external.inline", integrity))
+            .collect();
         let generation =
             content_generation_id(self.directory(), &meta, "compiled-source", &derived)?;
         self.assign_generation(generation);

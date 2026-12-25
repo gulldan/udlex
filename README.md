@@ -23,7 +23,7 @@ uv run udlex lemma eng mice were running
 Python 3.11 or newer. Wheels are built for Linux with glibc 2.28 or later
 (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x86_64). On other
 platforms, among them older Linux and Alpine, uv builds from source and needs
-Rust 1.89 or newer.
+Rust 1.101 or newer.
 
 The engine is on PyPI; the dictionaries are not. Each language is a separate
 wheel attached to the [v1.1.0 release](https://github.com/gulldan/udlex/releases/tag/v1.1.0),

@@ -15,6 +15,8 @@ together; a dictionary package declares the engine versions it works with.
 - `udlex compile` writes the lookup tables of your own dictionaries, built with an
   earlier version, in the smaller form. What they have learned from a treebank gets
   smaller and quicker only when you build them again.
+- Building udlex from source needs Rust 1.101 or newer; until now it was 1.89. The
+  ready packages need no Rust.
 
 ### Changed: size
 

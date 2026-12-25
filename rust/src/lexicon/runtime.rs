@@ -770,6 +770,7 @@ impl Lexicon {
     /// Returns an error when a row is empty, duplicated, carries a NUL, or the
     /// acceptor refuses the key set.
     #[deprecated(
+        since = "1.0.0",
         note = "candidate phrase compilation is a training concern; use a compiled bundle"
     )]
     pub fn set_phrase_patterns(&mut self, rows: &mut [(String, String)]) -> Result<()> {
