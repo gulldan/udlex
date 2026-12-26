@@ -1,67 +1,93 @@
-# udlex
-
 **English** · [Русский](https://github.com/gulldan/udlex/blob/main/README.ru.md) · [简体中文](https://github.com/gulldan/udlex/blob/main/README.zh-CN.md)
 
-udlex is a dictionary lemmatizer. It looks up each token in compiled tables
-learned from Universal Dependencies treebanks and open dictionaries; most packages
-also guess unknown words by their letters. The core is Rust; the package adds
-Python bindings and a command line, and the same core builds as a C library.
-There is no neural network: nothing to run on a GPU, and the answers are
-deterministic.
+# udlex
+
+**Turn words into dictionary forms on a CPU.** Give udlex the tokens
+`mice were running` and the English dictionary returns `mouse be run`. Use it to
+match inflected words in a search index or count occurrences of the same word
+across a corpus.
+
+The Rust engine looks up tokens in compiled tables from Universal Dependencies
+and open dictionaries. It runs locally and gives deterministic results. You can
+call it from Python, the command line, Rust, C or [Go](https://github.com/gulldan/udlex-go).
+
+[224 languages and licenses](https://github.com/gulldan/udlex/blob/main/docs/languages.md) · [API](https://github.com/gulldan/udlex/blob/main/docs/api.md) · [Evaluation](https://github.com/gulldan/udlex/blob/main/benchmarks/README.md) · [Releases](https://github.com/gulldan/udlex/releases)
 
 ## Install
 
-With [uv](https://docs.astral.sh/uv/), add the engine and a dictionary to your
-project:
+Use Python 3.11+ and [uv](https://docs.astral.sh/uv/). In an empty directory,
+run `uv init --bare` first. In an existing uv project, start here.
+
+The engine and each dictionary install separately. The **English dictionary
+is for non-commercial use only**. Check the [license for your language](https://github.com/gulldan/udlex/blob/main/DICTIONARY_LICENSES.md)
+or build a dictionary from your own data below.
 
 ```sh
 uv add udlex
 uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v1.1.0/udlex_dict_eng_nc-1.1.0-py3-none-any.whl"
-uv run udlex lemma eng mice were running
+uv run udlex lemma -q eng mice were running
 ```
 
-Python 3.11 or newer. Wheels are built for Linux with glibc 2.28 or later
-(x86_64, aarch64), macOS (arm64, x86_64) and Windows (x86_64). On other
-platforms, among them older Linux and Alpine, uv builds from source and needs
-Rust 1.89 or newer.
+Expected output, one lemma per word in the original order.
 
-The engine is on PyPI; the dictionaries are not. Each language is a separate
-wheel attached to the [v1.1.0 release](https://github.com/gulldan/udlex/releases/tag/v1.1.0),
-and `uv add` with the wheel URL records it in `uv.lock` like any dependency.
-`uv run udlex install --dry-run fin rus` prints the URLs for any languages.
-`udlex install <iso> ...` installs them into the current environment with
-`uv pip` (pip when uv is missing); inside a uv project it prints the `uv add`
-command to run, because `uv sync` removes packages the lock does not list.
-
-Wheels are named `udlex_dict_<iso>-1.1.0-py3-none-any.whl`, with `_nc` after
-the code for [non-commercial](#licenses) packages such as English. They install
-into the `udlex_bundle` namespace, where `udlex.load` and the command line find
-them. Every package is also published as `udlex-dict-<iso>-1.1.0-bundle.tar.gz`
-(`-nc` likewise), which unpacks into `bundle/<iso>`. Unpack several into the same
-place; udlex reads `./bundle` when no dictionary wheel is installed, or the
-directory in `UDLEX_BUNDLE`, or one you pass as `udlex.load(directory, iso)`.
+```text
+mouse
+be
+run
+```
 
 ## Use
 
 ```py
 import udlex
 
-lexicon = udlex.load("eng")  # load once per process; safe to share across threads
-print(lexicon.lemmatize(["The", "mice", "were", "running"]))
+lexicon = udlex.load("eng")
+print(lexicon.lemmatize(["mice", "were", "running"]))
+# ['mouse', 'be', 'run']
 ```
 
-The input is a list of tokens: udlex has no tokenizer. Languages are named by
-ISO 639-3 code. From the shell:
+Split text into tokens before calling udlex. Load the dictionary once per
+process and share it across threads. To use a consistent key for a search
+index, pass `context=False` to `lemmatize` when indexing and querying.
 
-```sh
-uv run udlex lemma eng mice were running
-uv run udlex languages
-```
+## Languages
 
-### Try it without downloading anything
+The engine is on PyPI. Its [1.1.1 release](https://github.com/gulldan/udlex/blob/main/CHANGELOG.md)
+uses the [v1.1.0 dictionaries](https://github.com/gulldan/udlex/releases/tag/v1.1.0).
+Pick a three-letter ISO 639-3 code from the [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md).
+It lists each dictionary's license, download size and accuracy.
 
-This builds a two-word dictionary from a `form<TAB>lemma` table and runs it.
-Save it as `quickstart.py` and run `uv run quickstart.py`.
+- `uv run udlex languages` lists installed dictionaries.
+- `uv run udlex install --dry-run fin rus` prints download URLs for Finnish
+  and Russian. Use `uv add` with the wheel URL so the dependency stays in `uv.lock`.
+- Outside a uv project, `udlex install <iso> ...` installs into the current
+  environment with `uv pip` or pip. Inside a project it prints the `uv add`
+  command because `uv sync` removes untracked packages.
+
+<details>
+<summary>Supported platforms, wheel names and offline installation</summary>
+
+Wheels cover Linux with glibc 2.28+ (x86_64 and aarch64), macOS (arm64 and
+x86_64) and Windows (x86_64). Building from source on other systems such as
+Alpine or older Linux distributions requires Rust 1.89+.
+
+Download `udlex_dict_<iso>-1.1.0-py3-none-any.whl` and install the file with
+`uv add`. Non-commercial wheels have `_nc` after the code. Python and the CLI
+find the installed dictionaries in the `udlex_bundle` namespace.
+
+Each `udlex-dict-<iso>-1.1.0-bundle.tar.gz` archive (`-nc` after the code where
+applicable) extracts to `bundle/<iso>`. Unpack several into one directory.
+Without a dictionary wheel, udlex looks in `./bundle`. You can also set
+`UDLEX_BUNDLE` or pass the directory to `udlex.load(directory, iso)`.
+
+</details>
+
+<details>
+<summary>Build a two-word dictionary from a local file</summary>
+
+Install the engine with `uv add udlex`. No dictionary download is required.
+Save this as `quickstart.py` and run `uv run quickstart.py`. Each line in
+the input table contains a word form and its lemma separated by a tab.
 
 ```python
 from pathlib import Path
@@ -92,25 +118,18 @@ print(lexicon.lemmatize(["cats", "mice", "unknown"]))
 uv run udlex --bundle example-bundle lemma -q eng cats mice
 ```
 
+</details>
+
 ## Documentation
 
-- [Quick start](https://github.com/gulldan/udlex/blob/main/docs/quickstart.md)
-- [API: Python, command line, C](https://github.com/gulldan/udlex/blob/main/docs/api.md)
-- [Languages and accuracy](https://github.com/gulldan/udlex/blob/main/docs/languages.md)
-- [User dictionary: your own overrides](https://github.com/gulldan/udlex/blob/main/docs/user-dictionary.md)
-- [Building dictionaries](https://github.com/gulldan/udlex/blob/main/docs/building-dictionaries.md)
-
-## Languages
-
-The v1.1.0 release has dictionaries for 224 languages, one package per
-language. The [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md)
-lists each package with its license, how it was scored and its accuracy.
+[Quick start](https://github.com/gulldan/udlex/blob/main/docs/quickstart.md) · [Python, CLI and C API](https://github.com/gulldan/udlex/blob/main/docs/api.md) · [Override individual words](https://github.com/gulldan/udlex/blob/main/docs/user-dictionary.md) · [Build dictionaries](https://github.com/gulldan/udlex/blob/main/docs/building-dictionaries.md)
 
 ## Accuracy
 
-Exact lemma match on the gold tokens of Universal Dependencies 2.19
-([`evaluation.json`](https://github.com/gulldan/udlex/blob/main/dictionaries/catalog/evaluation.json)).
-*Copy* returns every token unchanged.
+On the official test splits for **103 languages**, udlex returned the exact
+reference lemma **92.35%** of the time, averaged equally across languages.
+The evaluation uses pre-tokenized Universal Dependencies 2.19 data.
+The baseline copies the input unchanged. [Results by language](https://github.com/gulldan/udlex/blob/main/dictionaries/catalog/evaluation.json)
 
 | Languages | Scored on | udlex, macro % | Copy, % |
 | --- | --- | ---: | ---: |
@@ -118,11 +137,17 @@ Exact lemma match on the gold tokens of Universal Dependencies 2.19
 | 109 | two-fold estimate (no separate test data) | 82.31 | 57.54 |
 | 12 | no gold lemmas: unmeasured | — | — |
 
-Against other lemmatizers on identical test words (from
-[`benchmarks/generated/numbers.tex`](https://github.com/gulldan/udlex/blob/main/benchmarks/generated/numbers.tex)).
-Each row averages over the languages both systems cover, after dropping
-languages whose model saw our test sentences, so rows are not comparable with
-each other.
+The dictionaries use training and development texts. For languages without
+an official development split, the substitute was introduced after the first
+test evaluation. Treat those results as exploratory.
+
+<details>
+<summary>Compare ten lemmatizers on matched test words</summary>
+
+Compare the two percentages **within a row**. The languages differ from row to
+row. The [evaluation protocol](https://github.com/gulldan/udlex/blob/main/benchmarks/README.md#comparison-rules)
+describes how the study handled overlapping training and test sentences,
+including five spaCy languages where the training release was unknown.
 
 | System | Languages | System, % | udlex, % |
 | --- | ---: | ---: | ---: |
@@ -137,34 +162,39 @@ each other.
 | LemmaGen3 | 16 | 82.27 | 97.58 |
 | CoreNLP | 1 | 96.37 | 98.47 |
 
-udlex is ahead of every system on average, also of the neural ones that see the
-whole sentence. It beats Stanza by 0.5 points and on 42 of 65 languages. UDPipe 2
-is level with it on the median language and better on 41 of 77; the average is 1.0
-points in favour of udlex because of a few languages, Uzbek above all, and 0.3
-without Uzbek and Zaar. udlex is furthest behind both on Korean, by 5 points. The
-packages learn from the training and the development texts.
+udlex scored higher than Stanza on 42 of 65 languages. UDPipe 2 scored higher
+than udlex on 41 of 77. The median difference with UDPipe 2 is close to zero.
+A few languages, especially Uzbek, explain most of the one-point mean advantage
+for udlex. Without Uzbek and Zaar, that gap falls to 0.3 percentage points.
+Both systems led udlex by about five points on Korean.
+
+</details>
 
 ## Speed and memory
 
-These figures are of udlex 1.0.0 with its packages. udlex 1.1.0 pays for its
-accuracy with time: from Python, a text that it has not seen takes 2.3 times as
-long as with 1.0.1, and one that it has just seen 1.2 times, because it keeps its
-last guesses (geometric means over 212 languages, batches of 256 words). udlex
-1.1.1 needs 0.91 and 0.96 of the time of 1.1.0 (39 languages). With the
-dictionaries of both loaded beforehand, a word takes udlex 1.1.1 0.42 µs on the
-first pass over a text and 0.10 µs on later ones, simplemma 0.75 µs and 0.16 µs
-(37 shared languages). LemmaGen3 is faster on a new text and slower on a repeated
-one: 0.22 µs and 0.20 µs, against 0.47 µs and 0.11 µs of udlex on its 17
-languages. The times of 1.1.1 were taken beside other jobs on the machine.
+**Python, udlex 1.1.1.** Time per token with both dictionaries loaded.
+Each row uses the same languages for both systems. Other jobs shared the
+machine during these measurements.
 
-All systems were timed on one AMD Ryzen 9 7950X (16 cores) with an RTX 4090,
-on the pre-tokenized UD 2.19 test sentences of every language each system
-supports. Rates are medians over languages. *udlex faster* is the geometric
-mean, over the languages a system was timed on, of how many times faster udlex
-is on one core, called from Rust and from Python. *Parallel* is the better of 16
-processes and 16 threads, or one GPU for neural systems. *Memory* is the resident
-set of a process on one core that has loaded the model and the test text: that
-system's median, then udlex's from Rust and from Python on the same languages.
+| Comparison | Languages | udlex, first / repeat pass | Other system, first / repeat pass |
+| --- | ---: | ---: | ---: |
+| simplemma | 37 | 0.42 / 0.10 µs | 0.75 / 0.16 µs |
+| LemmaGen3 | 17 | 0.47 / 0.11 µs | 0.22 / 0.20 µs |
+
+<details>
+<summary>Version changes and historical throughput for udlex 1.0.0</summary>
+
+udlex caches recent guesses. In Python, 1.1.0 took 2.3 times as long as 1.0.1
+on the first pass and 1.2 times as long on the next pass (geometric means over
+212 languages, 256 words per batch). Across 39 languages, 1.1.1 took 91% and
+96% of the corresponding times for 1.1.0.
+
+**The table below uses udlex 1.0.0 and its own dictionaries.** Measurements
+used pre-tokenized UD 2.19 test sentences on an AMD Ryzen 9 7950X with 16 cores
+and an RTX 4090. Rates are medians across languages. Speedups are geometric means
+of per-language ratios on one core. Parallel rates use the faster of 16 threads
+and 16 processes, or one GPU for neural systems. Memory is median resident memory
+after loading the model and test text, measured on one core for the same languages.
 
 | System | Languages | Words/s, one core | udlex faster, × (Rust / Python) | Words/s, parallel | Memory, MB (system / Rust / Python) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -180,76 +210,58 @@ system's median, then udlex's from Rust and from Python on the same languages.
 | spaCy trf | 8 | 278 | 143,271 / 55,319 | 20k (GPU) | 1,239 / 41 / 64 |
 | Trankit | 53 | 74 | 433,457 / 186,480 | 3.9k (GPU) | 2,938 / 27 / 50 |
 
-Called from Rust, udlex handles 6.2 to 120 million words per second on one core,
-depending on the language. 16 of the 169 timed packages only copy their input:
-they reach 858 million, and without them the median is 45.9 million. simplemma,
-the fastest other system, is faster only on Georgian: by 1 % than udlex from
-Rust and by 30 % than udlex from Python. The Python binding gains 1.46 times on
-16 threads and 8.9 times on 16 processes. UDPipe 2 was not timed. Numbers depend
-on the CPU and on the token mix of the test texts. The values come from
-[`numbers.tex`](https://github.com/gulldan/udlex/blob/main/benchmarks/generated/numbers.tex);
-the receipts are in
-[`benchmarks/evidence/speed`](https://github.com/gulldan/udlex/tree/main/benchmarks/evidence/speed).
+Rust throughput ranged from 6.2 to 120 million words/s per core for dictionaries
+with lookup tables. Sixteen of 169 packages copied every input and reached up to
+858 million words/s. Excluding them gives a median of 45.9 million words/s.
+simplemma was faster only on Georgian, by 1% against Rust and 30% against Python.
+Python gained 1.46× on 16 threads and 8.9× on 16 processes. UDPipe 2 was not
+timed. Results depend on the processor and the mix of words.
+
+[Generated tables](https://github.com/gulldan/udlex/blob/main/benchmarks/generated/numbers.tex) · [Timing records](https://github.com/gulldan/udlex/tree/main/benchmarks/evidence/speed) · [How to regenerate tables and limits of the timing harness](https://github.com/gulldan/udlex/blob/main/benchmarks/README.md)
+
+</details>
 
 ## Limitations
 
-- **Tokens in, lemmas out.** There is no tokenizer, sentence splitter or
-  tagger. Split the text first.
-- **Little context.** For a form with several possible lemmas (English *left*:
-  *leave* or *left*) `lemmatize` looks at the previous and the next word only, and
-  `lemma` at none. With `upos=`, the part of speech that you pass decides;
-  `context=False` gives a form the same lemma everywhere.
-- **Unknown words** are guessed by how the words of the treebank and of the
-  dictionaries begin and end, if the package has learned to. 13 of the 224
-  packages have not, and return an unknown word unchanged. `use_rules=False`
-  (`--lookup-only` on the command line) turns guessing off.
-- **Accuracy varies by language**, from near 100 % to under 50 %; check the
-  [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md)
-  before relying on a language. For the 109 languages without separate test
-  data the accuracy is a two-fold estimate, mostly on small treebanks, and 12
-  languages have no gold lemmas at all.
-- **A few dictionaries are large.** Half of the downloads are under 0.4 MB, but
-  Finnish is 392 MB and takes 1,005 MB on disk; Russian takes 275 MB, Polish
-  202 MB and Serbian 155 MB. Opening a dictionary reads all of it. This memory is file cache:
-  processes share it, and when the system runs short it takes the cache back and
-  lookups get slower. The language table lists the size of every download.
-- **Partly exploratory scores.** For languages without an official dev split,
-  the dev stand-in was introduced after the first test evaluation.
-- **No machine-labelled lemmas.** The released dictionaries contain no lemmas
-  labelled by a language model; each package lists its sources in
-  `SOURCES.json`.
-- **Non-commercial treebanks.** 39 packages, among them English, Czech,
-  Arabic and Italian, learned from a treebank under a non-commercial license
-  and may only be used non-commercially.
+- **Input.** Supply tokens. The engine does not split sentences, tokenize text
+  or assign parts of speech.
+- **Ambiguous forms.** For words such as *left*, `lemmatize` considers only the
+  previous and next word. `lemma` uses no context. Pass a part of speech with
+  `upos=` to resolve ambiguity.
+- **Unseen words.** Most packages guess from prefixes and suffixes. Thirteen
+  return unknown words unchanged. Set `use_rules=False` or pass `--lookup-only`
+  on the command line to disable guessing.
+- **Variation.** Accuracy ranges from below 50% to nearly 100%. Many estimates
+  rely on small corpora. Check the [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md).
+- **Memory.** Half the downloads are under 0.4 MB. Finnish downloads at 392 MB
+  and occupies 1,005 MB on disk. Russian uses 275 MB, Polish 202 MB and Serbian
+  155 MB on disk. Opening a dictionary reads the entire file into the shared
+  file cache. Memory pressure can evict pages and slow down lookups.
 
 ## Other interfaces
 
-- **Rust**: `cargo add udlex-rs`, open an unpacked `-bundle.tar.gz` with
-  `let lexicon = udlex_rs::load("bundle", "eng")?;` and call
-  `lexicon.lemma("mice", false)`; see [docs.rs](https://docs.rs/udlex-rs).
-- **C library**: `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`
-  builds `libudlex_capi` with the header
-  [`rust/capi/include/udlex.h`](https://github.com/gulldan/udlex/blob/main/rust/capi/include/udlex.h);
-  the [v1.1.1 release](https://github.com/gulldan/udlex/releases/tag/v1.1.1)
-  has it prebuilt for Linux and macOS (`udlex-native-1.1.1-*.tar.gz`); see the
-  [C API](https://github.com/gulldan/udlex/blob/main/docs/api.md#c-api).
-- **Go**: [gulldan/udlex-go](https://github.com/gulldan/udlex-go).
+- **Rust.** Run `cargo add udlex-rs`, extract a bundle, then call
+  `let lexicon = udlex_rs::load("bundle", "eng")?;` and
+  `lexicon.lemma("mice", false)`. [Rust API](https://docs.rs/udlex-rs)
+- **C.** [Download the Linux or macOS build](https://github.com/gulldan/udlex/releases/tag/v1.1.1)
+  (`udlex-native-1.1.1-*.tar.gz`) or build `libudlex_capi` from the repository
+  root with `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`.
+  [Header](https://github.com/gulldan/udlex/blob/main/rust/capi/include/udlex.h) · [C API](https://github.com/gulldan/udlex/blob/main/docs/api.md#c-api)
+- **Go.** [gulldan/udlex-go](https://github.com/gulldan/udlex-go)
 
 ## Licenses
 
-The code is [MIT](https://github.com/gulldan/udlex/blob/main/LICENSE).
+The engine uses the [MIT license](https://github.com/gulldan/udlex/blob/main/LICENSE). Each dictionary has its own
+[license and sources](https://github.com/gulldan/udlex/blob/main/DICTIONARY_LICENSES.md). Of the 224 packages in v1.1.0,
+185 use CC BY-SA (184 under 4.0 and one under 3.0). The remaining 39 use
+CC BY-NC-SA 4.0, including English, Czech, Arabic and Italian.
+**Packages ending in `-nc` are for non-commercial use only.**
 
-Each dictionary package has its own license, which follows from its sources:
-in v1.1.0, 185 packages are CC BY-SA (184 version 4.0, 1 version 3.0) and 39 are
-CC BY-NC-SA 4.0. Packages whose name ends in `-nc` are for
-non-commercial use only. Inside a package every table keeps the license of its
-source, and `SOURCES.json` lists each source with its URL, version, author and
-license, as spaCy's `meta.json` does. If you ship a dictionary, keep its
-`NOTICE` and `SOURCES.json` and follow its license. All sources and package
-licenses are listed in
-[DICTIONARY_LICENSES.md](https://github.com/gulldan/udlex/blob/main/DICTIONARY_LICENSES.md).
+Each table retains its source license. The released dictionaries contain no
+lemmas annotated by a language model. `SOURCES.json` lists the URL, version,
+author and license of every source. When redistributing a dictionary, follow
+its license and keep `NOTICE` and `SOURCES.json`.
 
 ## Citation
 
-See [CITATION.cff](https://github.com/gulldan/udlex/blob/main/CITATION.cff).
-Contributions: [CONTRIBUTING.md](https://github.com/gulldan/udlex/blob/main/CONTRIBUTING.md).
+[Cite udlex](https://github.com/gulldan/udlex/blob/main/CITATION.cff) · [Contribute](https://github.com/gulldan/udlex/blob/main/CONTRIBUTING.md)
