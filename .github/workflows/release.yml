@@ -182,7 +182,7 @@ jobs:
             "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo")
           if [[ "$RUNNER_OS" == Linux ]]; then
             # zig links against glibc 2.28, the floor of the release wheels.
-            python -m pip install ziglang==0.17.1 cargo-zigbuild==0.24.1
+            python -m pip install ziglang==0.17.1 cargo-zigbuild==0.25.1
             CARGO_ENCODED_RUSTFLAGS=$flags cargo zigbuild --release --locked \
               --manifest-path rust/Cargo.toml -p udlex-capi --target "$TRIPLE.2.28"
           else

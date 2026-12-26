@@ -69,7 +69,7 @@ It lists each dictionary's license, download size and accuracy.
 
 Wheels cover Linux with glibc 2.28+ (x86_64 and aarch64), macOS (arm64 and
 x86_64) and Windows (x86_64). Building from source on other systems such as
-Alpine or older Linux distributions requires Rust 1.89+.
+Alpine or older Linux distributions requires Rust 1.101+.
 
 Download `udlex_dict_<iso>-1.1.0-py3-none-any.whl` and install the file with
 `uv add`. Non-commercial wheels have `_nc` after the code. Python and the CLI
@@ -225,10 +225,10 @@ timed. Results depend on the processor and the mix of words.
 
 - **Input.** Supply tokens. The engine does not split sentences, tokenize text
   or assign parts of speech.
-- **Ambiguous forms.** For words such as *left*, `lemmatize` considers only the
-  previous and next word. `lemma` uses no context. Pass a part of speech with
+- **Ambiguous forms.** For words such as *left*, `lemmatize` considers at most
+  two words on each side. `lemma` uses no context. Pass a part of speech with
   `upos=` to resolve ambiguity.
-- **Unseen words.** Most packages guess from prefixes and suffixes. Thirteen
+- **Unseen words.** Most packages guess from the letters of the word. Thirteen
   return unknown words unchanged. Set `use_rules=False` or pass `--lookup-only`
   on the command line to disable guessing.
 - **Variation.** Accuracy ranges from below 50% to nearly 100%. Many estimates

@@ -42,6 +42,19 @@ fn a_walk_stays_inside_every_validated_array() {
     kani::cover!(answer.is_some());
 }
 
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::stub(da_unit, any_validated_unit)]
+fn walks_in_step_stay_inside_every_validated_array() {
+    let blocks: u64 = kani::any_where(|&blocks| 0 < blocks && blocks <= u64::MAX / 256);
+    unsafe { UNITS = blocks * 256 };
+    let keys: [[u8; 3]; 2] = kani::any();
+    let mut found = 0;
+    let keys = keys.iter().map(bytes).enumerate();
+    da_search_block::<2>(&[], keys, |_, _| found += 1);
+    kani::cover!(found == 2);
+}
+
 static mut BLOCK: [u32; 256] = [0; 256];
 
 /// Stands for [`da_unit`] over one block of arbitrary units.
@@ -60,6 +73,23 @@ fn a_prefix_walked_apart_answers_as_the_joined_key() {
     let apart = da_search_units(&[], Some(key[0]), &key[1..=len]);
     kani::cover!(apart.is_some() && len == 2);
     assert_eq!(apart, da_search_units(&[], None, &key[..=len]));
+}
+
+/// Keys that walk in step get the answers of each one alone.
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::stub(da_unit, unit_of_block)]
+fn walks_in_step_answer_as_each_alone() {
+    unsafe { BLOCK = kani::any() };
+    let (first, second): ([u8; 2], [u8; 1]) = kani::any();
+    let keys = [bytes(&first), bytes(&second)];
+    let mut found = [None; 2];
+    let walks = keys.into_iter().enumerate();
+    da_search_block::<2>(&[], walks, |index, id| found[index] = Some(id));
+    kani::cover!(found[0].is_some() && found[1].is_some() && found[0] != found[1]);
+    for (key, found) in keys.into_iter().zip(found) {
+        assert_eq!(found, da_search_units(&[], None, key));
+    }
 }
 
 #[kani::proof]
@@ -138,35 +168,45 @@ fn a_varint_has_one_spelling() {
     assert_eq!(a == b, left[..a_len] == right[..b_len]);
 }
 
-/// An acceptor of one key, spelled as `fst` writes it: a header, then every
-/// node from the last, each a single transition with an explicit input byte.
-/// A fixed array keeps the node kinds known to the solver.
-static mut ACCEPTOR: [u8; 50] = [0; 50];
+/// Whatever a file holds, no step reads outside it, and each one leads below the
+/// node it starts from, so every walk ends.
+#[kani::proof]
+#[kani::unwind(6)]
+fn a_step_leads_below_its_node() {
+    let file: [u8; 24] = kani::any();
+    let bytes = bytes(&file);
+    let (address, input): (usize, u8) = kani::any();
+    if let Some(next) = automaton::step(bytes, address, input) {
+        kani::cover!(next > 0 && bytes[address] < 0x80);
+        assert!(next < address);
+    }
+    if let Some((_, next)) = automaton::only(bytes, address) {
+        kani::cover!(next > 0);
+        assert!(next < address);
+    }
+}
 
-/// Whatever tail an acceptor spells, a hit is valid text, also when the cut
+/// The cut that the first transition from now on spells.
+static mut CUT: Option<u8> = None;
+
+/// Stands for [`automaton::only`] over any file: a cut, then any bytes, and with
+/// each a node less to go.
+fn any_transition(_: &[u8], address: usize) -> Option<(u8, usize)> {
+    // SAFETY: a proof has one thread and nothing holds a reference.
+    let cut = unsafe { (*std::ptr::addr_of_mut!(CUT)).take() };
+    Some((cut.unwrap_or_else(kani::any), address.checked_sub(1)?))
+}
+
+/// Whatever tail an automaton spells, a hit is valid text, also when the cut
 /// tears the letter and the tail completes it.
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(6)]
+#[kani::stub(automaton::only, any_transition)]
 #[kani::stub(std::str::from_utf8, utf8)]
 fn an_inline_hit_is_text() {
-    let form = "é";
-    let [lead, rest] = [0xC3, 0xA9];
-    let (node, last) = (0b1100_0000, 0b1000_0000);
-    for cut in 0..=2 {
-        let [second, third]: [u8; 2] = kani::any();
-        #[rustfmt::skip]
-        let raw = [
-            3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0x10, third, last, second, node, cut, node, SEP, node, rest, node, lead, node,
-            1, 0, 0, 0, 0, 0, 0, 0, 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        ];
-        // SAFETY: a proof has one thread and nothing else names the array.
-        let raw: &'static [u8; 50] = unsafe {
-            ACCEPTOR = raw;
-            &*std::ptr::addr_of!(ACCEPTOR)
-        };
-        let fsa = fst::raw::Fst::new(Bytes::Static(raw)).unwrap();
-        if let Some(lemma) = lookup_inline(&fsa, form) {
+    for (cut, tail) in [(0, 2), (1, 0), (1, 1), (1, 2), (2, 2)] {
+        unsafe { CUT = Some(cut) };
+        if let Some(lemma) = inline_codec::lemma(&[], tail + 1, "\u{e9}") {
             kani::cover!(cut == 1 && !lemma.is_ascii());
             assert!(utf8(lemma.as_bytes()).is_ok());
         }

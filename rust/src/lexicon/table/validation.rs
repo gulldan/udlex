@@ -34,8 +34,8 @@ fn table_stats(table: Option<&Table>, strings: usize) -> TableStats {
                 invalid_id: (!valid(largest)).then_some(largest),
             }
         }
-        Table::Inline(fsa) => TableStats {
-            entries: fsa.len(),
+        Table::Inline(table) => TableStats {
+            entries: table.len(),
             invalid_id: None,
         },
         Table::Hybrid(table) => TableStats {
@@ -102,12 +102,13 @@ fn validate_rules(
     meta: &Meta,
 ) -> Result<()> {
     let declared = meta.entries.get("rules").copied().unwrap_or(0);
+    let values_len = tables.rule_values.as_deref().unwrap_or_default().len() / VALUE_WIDTH;
     let mut observed = 0_usize;
     let mut invalid_index = None;
     if let Some(rules) = &tables.rules {
         for index in da_leaf_values(&rules.0) {
             observed = observed.saturating_add(1);
-            if invalid_index.is_none() && u64::from(index) >= declared {
+            if invalid_index.is_none() && index as usize >= values_len {
                 invalid_index = Some(index);
             }
         }
@@ -128,11 +129,12 @@ fn validate_rules(
                 .to_owned(),
         });
     };
-    if values.len() % VALUE_WIDTH != 0 || values.len() / VALUE_WIDTH != observed {
+    // Rules that do the same may share a value.
+    if values.len() % VALUE_WIDTH != 0 || values_len > observed {
         return Err(Error::Invalid {
             path: directory.join("rules.values"),
             message: format!(
-                "has {} bytes for {observed} rules; expected {}",
+                "has {} bytes for {observed} rules; expected at most {}",
                 values.len(),
                 observed.saturating_mul(VALUE_WIDTH)
             ),
@@ -141,7 +143,7 @@ fn validate_rules(
     if let Some(index) = invalid_index {
         return Err(Error::Invalid {
             path: directory.join("rules.da"),
-            message: format!("rule index {index} is out of range 0..{observed}"),
+            message: format!("rule index {index} is out of range 0..{values_len}"),
         });
     }
     for (index, chunk) in values.as_chunks::<VALUE_WIDTH>().0.iter().enumerate() {

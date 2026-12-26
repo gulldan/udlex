@@ -2,14 +2,43 @@ use std::borrow::Cow;
 use std::cell::Cell;
 
 use super::{
-    Casing, NoUser, Options, Rule, Source, SpanConventions, Tables, UserTables,
-    inherit_surface_case, lemma_with_info, lemma_with_layer, lemmas, span_lemma_with_layer,
-    token_span_answer,
+    Batch, Casing, NoUser, Options, Rule, SENTENCE_END, SENTENCE_START, Source, SpanConventions,
+    Tables, UserTables, inherit_surface_case, lemma_with_info, lemma_with_layer, nearest,
+    span_lemma_with_layer, token_span_answer,
 };
 use crate::rule::CaseAction;
 
+fn lemmas<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
+    tables: &'a T,
+    user: &'a U,
+    tokens: &[&'a str],
+    row: impl Fn(usize) -> (bool, Options),
+) -> Vec<Cow<'a, str>> {
+    let (recent, beside, surface) = (None, false, None);
+    Batch {
+        tables,
+        user,
+        recent,
+        tokens,
+        beside,
+        surface,
+        row,
+    }
+    .lemmas()
+}
+
+/// The answers of a table to up to `N` keys.
+fn together<'a, const N: usize>(
+    keys: &[&str],
+    ask: impl Fn(&str) -> Option<Cow<'a, str>>,
+) -> [Option<Cow<'a, str>>; N] {
+    let mut lemmas = keys.iter().map(|key| ask(key));
+    [(); N].map(|()| lemmas.next().flatten())
+}
+
 struct CountingTables {
     exact_calls: Cell<usize>,
+    external_calls: Cell<usize>,
     entity_calls: Cell<usize>,
     entity_lower_calls: Cell<usize>,
     exact_hit: Option<(&'static str, &'static str)>,
@@ -23,6 +52,7 @@ impl CountingTables {
     const fn populated() -> Self {
         Self {
             exact_calls: Cell::new(0),
+            external_calls: Cell::new(0),
             entity_calls: Cell::new(0),
             entity_lower_calls: Cell::new(0),
             exact_hit: None,
@@ -62,7 +92,16 @@ impl Tables for CountingTables {
     }
 
     fn external(&self, _key: &str) -> Option<Cow<'_, str>> {
+        self.external_calls
+            .set(self.external_calls.get().saturating_add(1));
         None
+    }
+
+    fn external_block<'a, const N: usize>(
+        &'a self,
+        keys: &[&str],
+    ) -> Option<[Option<Cow<'a, str>>; N]> {
+        Some(together(keys, |key| self.external(key)))
     }
 
     fn rule(&self, _bucket: u8, _suffix: &str) -> Option<(Rule, Cow<'_, str>)> {
@@ -149,6 +188,17 @@ fn a_batch_probes_every_exact_key_once() {
         ["lemma", "unknown"]
     );
     assert_eq!(tables.exact_calls.get(), 2);
+}
+
+#[test]
+fn a_batch_asks_the_outside_dictionary_once_for_each_word() {
+    let tables = CountingTables::populated();
+    let tokens = ["one", "two", "three"];
+    assert_eq!(
+        lemmas(&tables, &NoUser, &tokens, rows(Options::default())),
+        tokens
+    );
+    assert_eq!(tables.external_calls.get(), tokens.len());
 }
 
 #[test]
@@ -421,6 +471,13 @@ impl Tables for Rows {
             .or_else(|| self.row(0x40, "café", key))
     }
 
+    fn external_block<'a, const N: usize>(
+        &'a self,
+        keys: &[&str],
+    ) -> Option<[Option<Cow<'a, str>>; N]> {
+        Some(together(keys, |key| self.external(key)))
+    }
+
     fn rule(&self, _bucket: u8, _suffix: &str) -> Option<(Rule, Cow<'_, str>)> {
         let rule = Rule {
             cut: 0,
@@ -539,6 +596,15 @@ fn no_shortcut_changes_the_order_of_the_tables() {
             let answer = span_lemma_with_layer(&tables, &tables, token, &[], None, false, options);
             assert_eq!(answer.lemma, expected, "{bits:#x} {token:?} as a span");
         }
+        // Together, where some are known and others are asked for in the next table.
+        let tokens = ["42", "Café", "CAFÉ", "café", "שלום", "Cafe\u{301}", "café"];
+        let alone = tokens.map(|token| lemma_with_layer(&tables, &tables, token, false, options));
+        let batch = lemmas(&tables, &tables, &tokens, rows(options));
+        assert_eq!(
+            batch,
+            alone.map(|answer| answer.lemma),
+            "{bits:#x} together"
+        );
     }
 }
 
@@ -556,4 +622,12 @@ fn surface_case_transfer_gives_each_part_of_a_double_name_its_own_case() {
             expected
         );
     }
+}
+
+#[test]
+fn beyond_the_edge_of_a_sentence_is_the_edge_again() {
+    let [start, end] = [SENTENCE_START, SENTENCE_END];
+    assert_eq!(nearest(Some(start), Some("b")), [start, start, "b", ""]);
+    assert_eq!(nearest(Some("a"), Some(end)), ["", "a", end, end]);
+    assert_eq!(nearest(None, None), [""; 4]);
 }

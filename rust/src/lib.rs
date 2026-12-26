@@ -44,6 +44,7 @@ pub mod format;
 mod guesser;
 #[cfg(feature = "infer")]
 mod lexicon;
+#[cfg(feature = "infer")]
 mod neighbours;
 #[cfg(feature = "infer")]
 mod normalization;
@@ -51,6 +52,8 @@ mod normalization;
 mod probe;
 #[cfg(kani)]
 mod proofs;
+#[cfg(feature = "infer")]
+mod recent;
 #[cfg(feature = "infer")]
 mod rule;
 #[cfg(feature = "infer")]
@@ -61,6 +64,8 @@ mod secure_fs;
 mod span;
 #[cfg(feature = "infer")]
 mod user_dictionary;
+#[cfg(feature = "infer")]
+mod usual_tags;
 
 #[cfg(feature = "train")]
 mod builder;

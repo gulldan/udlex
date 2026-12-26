@@ -1886,6 +1886,120 @@ mod tests {
         }
     }
 
+    /// Asks both lexicons in one of two ways.
+    #[cfg(feature = "train")]
+    fn assert_right(layered: &crate::LayeredLexicon, row: (bool, crate::Options), single: bool) {
+        fn unkept<'a, U: crate::probe::UserTables>(
+            base: &'a crate::Lexicon,
+            user: &'a U,
+            tokens: &[&'a str],
+            row: impl Fn(usize) -> (bool, crate::Options),
+        ) -> Vec<crate::Answer<'a>> {
+            let (recent, beside, surface) = (None, false, base.recasing());
+            crate::probe::Batch {
+                tables: base,
+                user,
+                recent,
+                tokens,
+                beside,
+                surface,
+                row,
+            }
+            .answers()
+        }
+
+        let words = [
+            "DASHBOARDS",
+            "dashboards",
+            "guard",
+            "Guard",
+            "cats",
+            "CATS",
+            "outside",
+            "Outside",
+            "hats",
+            "Hats",
+        ];
+        let base = layered.base();
+        let right = unkept(base, layered.user_dictionary(), &words, |_| row);
+        let right_of_base = unkept(base, &crate::probe::NoUser, &words, |_| row);
+        if single {
+            let answers = words.map(|word| layered.lemma_with_info(word, row.0, row.1));
+            assert_eq!(answers[..], right);
+            let answers = words.map(|word| base.lemma_with_info(word, row.0, row.1));
+            assert_eq!(answers[..], right_of_base);
+        } else {
+            let lemmas = layered.lemmatize_with(&words, false, |_| row);
+            assert!(lemmas.iter().eq(right.iter().map(|answer| &answer.lemma)));
+            let lemmas = base.lemmatize_with(&words, false, |_| row);
+            assert!(
+                lemmas
+                    .iter()
+                    .eq(right_of_base.iter().map(|answer| &answer.lemma))
+            );
+        }
+    }
+
+    /// A kept lemma is a text of the lexicon that keeps it, read without a check. What a
+    /// user's entry, unusual options or another place in the sentence have a say in must
+    /// not be kept for those who ask without them.
+    #[cfg(feature = "train")]
+    #[test]
+    fn kept_words_answer_as_if_no_word_was_kept() {
+        let (temp, _) = layered_fixture();
+        let [base, lower, exact] =
+            ["xx_layered", "user", "exact"].map(|name| temp.path().join(name));
+        // The entries for any case come before the corpus table: here are none.
+        UserDictionaryEditor::new(&exact, "eng")
+            .unwrap()
+            .set("guard", "a", UserMatch::Exact, false, "analyst", "test")
+            .unwrap();
+        let usual = crate::Options::default();
+        let profiles = [
+            usual,
+            crate::Options {
+                use_user: false,
+                ..usual
+            },
+            crate::Options {
+                use_external: false,
+                use_external_lower: false,
+                ..usual
+            },
+            crate::Options {
+                use_rules: false,
+                ..usual
+            },
+            crate::Options {
+                use_entities: true,
+                ..usual
+            },
+            crate::Options {
+                protected: true,
+                ..usual
+            },
+        ];
+        for (first, then) in profiles
+            .into_iter()
+            .flat_map(|first| profiles.map(|then| (first, then)))
+        {
+            for case in 0..8 {
+                let [surface, any_case, single] = [1, 2, 4].map(|bit| case & bit != 0);
+                let mut base = crate::Lexicon::open(&base).unwrap();
+                base.set_surface_case(surface);
+                let user = if any_case { &lower } else { &exact };
+                let user = UserDictionary::open_from_bundle(user, "eng")
+                    .unwrap()
+                    .unwrap();
+                let layered = crate::LayeredLexicon::new(base, user).unwrap();
+                let rows = [(false, first), (true, first), (false, then), (true, then)];
+                for row in rows.into_iter().chain(rows) {
+                    assert_right(&layered, row, single);
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "train")]
     #[test]
     fn layered_probe_obeys_precedence_and_all_public_answer_shapes() {

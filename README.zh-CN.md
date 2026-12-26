@@ -65,7 +65,7 @@ print(lexicon.lemmatize(["mice", "were", "running"]))
 
 预编译包支持 glibc 2.28 及更高版本的 Linux（x86_64、aarch64）、macOS
 （arm64、x86_64）和 Windows（x86_64）。在其他平台上，如旧版 Linux 和 Alpine，
-从源码构建需要 Rust 1.89 或更高版本。
+从源码构建需要 Rust 1.101 或更高版本。
 
 提前下载 `udlex_dict_<iso>-1.1.0-py3-none-any.whl`，用 `uv add` 安装本地文件。
 非商业包在语言代码后加 `_nc`。Python 和命令行会在 `udlex_bundle` 命名空间中查找词典。
@@ -209,9 +209,9 @@ udlex 会缓存最近的猜测。从 Python 调用时，1.1.0 首遍处理文本
 ## 局限
 
 - **输入。** 需要预先分词。引擎不进行分句、分词或词性标注。
-- **歧义。** 英语 *left* 的词元可以是 *leave* 或 *left*。`lemmatize` 只看前后各一个词，
+- **歧义。** 英语 *left* 的词元可以是 *leave* 或 *left*。`lemmatize` 最多看前后各两个词，
   `lemma` 不使用上下文。可用 `upos=` 指定词性来消除歧义。
-- **未登录词。** 多数词典会根据词首和词尾推测词元，13 个包原样返回未登录词。
+- **未登录词。** 多数词典会根据词的字母推测词元，13 个包原样返回未登录词。
   在 Python 中使用 `use_rules=False`，或在命令行中传入 `--lookup-only`，可关闭猜测。
 - **准确率差异。** 不同语言准确率从低于 50% 到接近 100%，许多估计基于小型语料库。
   使用前请查看[语言表](docs/languages.md)。

@@ -1,4 +1,6 @@
-use crate::format::{Candidate, CandidateProfile, SelectionEvidence, SelectionSample, neighbours};
+use crate::format::{
+    Candidate, CandidateProfile, SelectionEvidence, SelectionSample, words_around,
+};
 use crate::normalization::nfc;
 use crate::probe::{self, Source};
 use crate::rule::{CaseKey, CaseKey::MidSentenceCapital};
@@ -8,6 +10,20 @@ use super::{Graded, Score, Tables, Thresholds, Variant, View};
 /// Thresholds tried during tuning. `2.0` means "never fire a rule".
 const CONFIDENCE_GRID: [f64; 8] = [0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 2.0];
 
+/// Whether each lemma that a configuration gives is the annotated one; `None` for a
+/// token without one.
+pub fn right(view: &View<'_>, gold: &[Graded]) -> Vec<Option<bool>> {
+    let forms: Vec<&str> = gold.iter().map(|token| &*token.form).collect();
+    let opens = |at: usize| gold.get(at).is_some_and(|token| token.sentence_initial);
+    let right = gold.iter().enumerate().map(|(index, token)| {
+        let expected = nfc(token.lemma.as_deref()?);
+        let beside = || words_around(&forms, index, opens);
+        let lemma = view.lemma_beside(&token.form, token.sentence_initial, beside);
+        Some(nfc(&lemma) == expected)
+    });
+    right.collect()
+}
+
 /// Measures one configuration against annotated tokens.
 ///
 /// Positions the corpus left unannotated are skipped, so they count neither for
@@ -15,21 +31,13 @@ const CONFIDENCE_GRID: [f64; 8] = [0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 2.0];
 #[must_use]
 pub fn score(view: &View<'_>, gold: &[Graded]) -> Option<Score> {
     let (mut tokens, mut hits, mut copied) = (0_u64, 0_u64, 0_u64);
-    let forms: Vec<&str> = gold.iter().map(|token| &*token.form).collect();
-    let opens = |at: usize| gold.get(at).is_some_and(|token| token.sentence_initial);
-    for (index, token) in gold.iter().enumerate() {
-        let Some(lemma) = token.lemma.as_deref() else {
+    for (token, right) in gold.iter().zip(right(view, gold)) {
+        let (Some(lemma), Some(right)) = (token.lemma.as_deref(), right) else {
             continue;
         };
         tokens = tokens.saturating_add(1);
-        let expected = nfc(lemma);
-        let beside = || neighbours(&forms, index, opens);
-        if nfc(&view.lemma_beside(&token.form, token.sentence_initial, beside)) == expected {
-            hits = hits.saturating_add(1);
-        }
-        if nfc(&token.form) == expected {
-            copied = copied.saturating_add(1);
-        }
+        hits = hits.saturating_add(u64::from(right));
+        copied = copied.saturating_add(u64::from(nfc(&token.form) == nfc(lemma)));
     }
     if tokens == 0 {
         return None;
@@ -39,6 +47,19 @@ pub fn score(view: &View<'_>, gold: &[Graded]) -> Option<Score> {
         accuracy: hits as f64 / tokens as f64,
         baseline: copied as f64 / tokens as f64,
     })
+}
+
+/// Whether a change of the answers does harm: it spoils more tokens than it mends, by
+/// the margin that shows a configuration better on a development split.
+pub fn does_harm(before: &[Option<bool>], after: &[Option<bool>]) -> bool {
+    let turned = |from: bool| {
+        let pairs = before.iter().zip(after);
+        let turned = pairs.filter(|&pair| pair == (&Some(from), &Some(!from)));
+        turned.count() as f64
+    };
+    let (mended, spoilt) = (turned(false), turned(true));
+    let margin = SelectionSample::Dev.strictness() * (mended + spoilt).sqrt();
+    spoilt > mended && spoilt - mended >= margin
 }
 
 struct AccuracyTrace {
@@ -476,14 +497,8 @@ mod tests {
         };
         let right = |variant: Variant, options: probe::Options, row: &Graded| {
             let view = View::new(tables, thresholds, variant);
-            nfc(&probe::lemma(
-                &view,
-                &row.form,
-                row.sentence_initial,
-                options,
-            ))
-            .as_ref()
-                == nfc(row.lemma.as_deref().unwrap_or_default()).as_ref()
+            let answer = probe::lemma_with_info(&view, &row.form, row.sentence_initial, options);
+            nfc(&answer.lemma).as_ref() == nfc(row.lemma.as_deref().unwrap_or_default()).as_ref()
         };
         let count = |judge: &dyn Fn(&Graded) -> bool| {
             scorable.iter().filter(|row| judge(row)).count() as u64

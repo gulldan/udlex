@@ -27,7 +27,7 @@ mod _udlex {
     mod runtime {
         include!("python/_udlex/runtime.rs");
     }
-    /// Shared exception conversion and lookup-option construction.
+    /// Shared exception conversion, lookup options and the texts of tokens.
     mod support {
         include!("python/_udlex/support.rs");
     }

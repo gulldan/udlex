@@ -211,11 +211,10 @@ pub struct Spec<'a> {
     pub lemma_adapter: bool,
     /// Whether to learn from the context of ambiguous forms: rows of the exact
     /// table that let a caller's UPOS pick another lemma, and a model that lets
-    /// the neighbouring words do so, unless dev shows that it is of no use.
+    /// the neighbouring words do so, unless dev shows that it does harm.
     pub context_keys: bool,
     /// Whether to learn a guesser for the words that no table holds, which ships
-    /// unless dev shows that the rules do as well. `compound_marker` then also
-    /// divides what it guesses.
+    /// unless dev shows that the rules do better.
     pub guesser: bool,
     /// Compiled phrase patterns from the applied acceptance policy, as
     /// `span key -> component-wise suffix rewrite`; empty means no table.
@@ -370,7 +369,7 @@ fn fit_tables(
         if let Some(evidence) = &selection {
             variant = evidence.shipped(!calibration.external.is_empty());
         }
-        learning.drop_useless(
+        learning.drop_harmful(
             training,
             context.as_ref(),
             &mut calibration,

@@ -7,10 +7,12 @@ use std::borrow::Cow;
 
 use crate::format::{SENTENCE_END, SENTENCE_START, SpanMultiword};
 use crate::guesser::Guesser;
-use crate::neighbours::Neighbours;
+use crate::neighbours::{Beside, Neighbours, Question};
 use crate::normalization::{Casing, into_nfc, is_plain, is_plain_lowercase, joins_backwards, nfc};
 use crate::rule::{CaseKey, MAX_FURTHER_RULES, Rule, ranked_bucket};
+use crate::usual_tags::UsualTags;
 
+mod batch;
 mod prepared;
 mod spelling;
 
@@ -18,6 +20,8 @@ mod spelling;
 mod optimization_tests;
 #[cfg(test)]
 mod token_case_tests;
+
+pub use batch::Batch;
 
 /// Which tables a lemmatiser is allowed to consult.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,10 +309,32 @@ pub trait Tables {
     fn entities_lower(&self, key: &str) -> Option<Cow<'_, str>>;
     /// Surface form to lemma, case sensitive.
     fn exact(&self, key: &str) -> Option<Cow<'_, str>>;
+    /// [`Self::exact`] for up to `N` keys together.
+    fn exact_block<'a, const N: usize>(&'a self, keys: &[&str]) -> [Option<Cow<'a, str>>; N] {
+        let mut lemmas = [const { None }; N];
+        for (lemma, key) in lemmas.iter_mut().zip(keys) {
+            *lemma = self.exact(key);
+        }
+        lemmas
+    }
+    /// Whether [`Self::exact`] answers sooner than a look at the recent words, if a few
+    /// words return or no neighbours have to be asked about what it finds.
+    fn are_light(&self) -> bool {
+        false
+    }
     /// Lowercased surface form to lemma.
     fn lower(&self, key: &str) -> Option<Cow<'_, str>>;
+    /// Announces that [`Self::lower`] will be asked for up to `N` keys.
+    fn expect_lower<const N: usize>(&self, _keys: &[&str]) {}
     /// Form to lemma harvested from a dictionary rather than the corpus.
     fn external(&self, key: &str) -> Option<Cow<'_, str>>;
+    /// [`Self::external`] for up to `N` keys together, if the table answers them sooner so.
+    fn external_block<'a, const N: usize>(
+        &'a self,
+        _keys: &[&str],
+    ) -> Option<[Option<Cow<'a, str>>; N]> {
+        None
+    }
     /// The rule filed under one case bucket and one suffix, and what it appends.
     fn rule(&self, bucket: u8, suffix: &str) -> Option<(Rule, Cow<'_, str>)>;
     /// Whether compiled phrase patterns are there to be asked at all, so a
@@ -328,6 +354,10 @@ pub trait Tables {
     }
     /// Chooses between the lemmas of ambiguous corpus words by the words beside.
     fn neighbours(&self) -> Option<&Neighbours> {
+        None
+    }
+    /// The part of speech that each word has most often.
+    fn usual_tags(&self) -> Option<&UsualTags> {
         None
     }
     /// Whether no table holds anything.
@@ -382,18 +412,18 @@ impl UserTables for NoUser {
 
 /// One table set seen through a second type, so a second entry point gets
 /// its own monomorphisation of the probe instead of sharing — and spoiling the
-/// inlining of — the plain one. `KIND` only tells the instantiations apart.
+/// inlining of — the plain one.
 #[repr(transparent)]
-pub struct View<T: ?Sized, const KIND: u8>(T);
+pub struct View<T: ?Sized>(T);
 
-impl<T: Tables + ?Sized, const KIND: u8> View<T, KIND> {
+impl<T: Tables + ?Sized> View<T> {
     const fn of(tables: &T) -> &Self {
         // SAFETY: `repr(transparent)` gives the view the layout of `T`.
         unsafe { &*(std::ptr::from_ref(tables) as *const Self) }
     }
 }
 
-impl<T: Tables + ?Sized, const KIND: u8> Tables for View<T, KIND> {
+impl<T: Tables + ?Sized> Tables for View<T> {
     fn entities(&self, key: &str) -> Option<Cow<'_, str>> {
         self.0.entities(key)
     }
@@ -426,6 +456,9 @@ impl<T: Tables + ?Sized, const KIND: u8> Tables for View<T, KIND> {
     }
     fn neighbours(&self) -> Option<&Neighbours> {
         self.0.neighbours()
+    }
+    fn usual_tags(&self) -> Option<&UsualTags> {
+        self.0.usual_tags()
     }
     fn phrase(&self, key: &str) -> Option<Cow<'_, str>> {
         self.0.phrase(key)
@@ -467,55 +500,6 @@ impl UserTables for crate::UserDictionary {
     }
 }
 
-/// Returns the lemma of one token.
-///
-/// Borrows the token when nothing is known about it, so the common
-/// "leave it alone" path costs no allocation.
-pub fn lemma<'a, T: Tables + ?Sized>(
-    tables: &'a T,
-    token: &'a str,
-    sentence_initial: bool,
-    options: Options,
-) -> Cow<'a, str> {
-    lemma_with_info(tables, token, sentence_initial, options).lemma
-}
-
-/// Probes a batch, checking empty tables once. `row` gives the sentence start and
-/// the options of each token.
-pub fn lemmas<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
-    tables: &'a T,
-    user: &'a U,
-    tokens: &[&'a str],
-    row: impl Fn(usize) -> (bool, Options),
-) -> Vec<Cow<'a, str>> {
-    let user_empty = user.is_empty();
-    if tables.is_empty() && user_empty {
-        return tokens.iter().map(|token| Cow::Borrowed(*token)).collect();
-    }
-    tokens
-        .iter()
-        .enumerate()
-        .map(|(index, token)| {
-            let (sentence_initial, options) = row(index);
-            let user_empty = user_empty || !options.use_user;
-            let (user_exact, exact) = raw_probes(user, options, user_empty);
-            // An exact hit goes straight into the vector: out of an `Answer` it is
-            // copied through the stack, and the next token waits for the copy.
-            if options.protected {
-                Cow::Borrowed(*token)
-            } else if user_exact && let Some(found) = user.exact(token) {
-                found
-            } else if exact && let Some(found) = tables.exact(token) {
-                found
-            } else if nothing_else_answers(tables, options, user_empty) {
-                Cow::Borrowed(*token)
-            } else {
-                lemma_after_exact(tables, user, token, sentence_initial, options, user_empty).lemma
-            }
-        })
-        .collect()
-}
-
 /// Returns a lemma together with the exact stage that produced it.
 ///
 /// Keep the known-answer checks small enough to inline into callers.
@@ -527,52 +511,6 @@ pub fn lemma_with_info<'a, T: Tables + ?Sized>(
     options: Options,
 ) -> Answer<'a> {
     lemma_with_layer(tables, &NoUser, token, sentence_initial, options)
-}
-
-/// [`lemma_with_info`] for the `token_case = surface` wrappers: the same probe
-/// on its own instantiation ([`View`]), so the plain path keeps its shape.
-#[inline]
-pub fn lemma_with_info_stamped<'a, T: Tables + ?Sized>(
-    tables: &'a T,
-    token: &'a str,
-    sentence_initial: bool,
-    options: Options,
-) -> Answer<'a> {
-    lemma_with_layer(
-        View::<T, 1>::of(tables),
-        &NoUser,
-        token,
-        sentence_initial,
-        options,
-    )
-}
-
-/// [`lemma_with_info`] for the context calls, on a third instantiation.
-#[inline]
-pub fn lemma_with_info_contextual<'a, T: Tables + ?Sized>(
-    tables: &'a T,
-    token: &'a str,
-    sentence_initial: bool,
-    options: Options,
-) -> Answer<'a> {
-    lemma_with_layer(
-        View::<T, 2>::of(tables),
-        &NoUser,
-        token,
-        sentence_initial,
-        options,
-    )
-}
-
-/// Layered token probe used by [`crate::LayeredLexicon`].
-pub fn lemma_with_user<'a, T: Tables + ?Sized>(
-    tables: &'a T,
-    user: &'a crate::UserDictionary,
-    token: &'a str,
-    sentence_initial: bool,
-    options: Options,
-) -> Answer<'a> {
-    lemma_with_layer(tables, user, token, sentence_initial, options)
 }
 
 #[expect(
@@ -649,7 +587,15 @@ fn lemma_with_tables<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
             source: Source::Identity,
         };
     }
-    lemma_after_exact(tables, user, token, sentence_initial, options, user_empty)
+    lemma_after_exact(
+        tables,
+        user,
+        token,
+        sentence_initial,
+        options,
+        user_empty,
+        None,
+    )
 }
 
 /// Whether a token that the exact tables do not hold is its own lemma: a
@@ -665,6 +611,7 @@ fn nothing_else_answers<T: Tables + ?Sized>(
 }
 
 /// The rest of the probe for a token the exact tables do not hold as it stands.
+/// `external` is what the outside dictionary has for it, if that is known already.
 #[inline]
 fn lemma_after_exact<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
     tables: &'a T,
@@ -673,6 +620,7 @@ fn lemma_after_exact<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
     sentence_initial: bool,
     options: Options,
     user_empty: bool,
+    external: Option<&mut Option<Cow<'a, str>>>,
 ) -> Answer<'a> {
     if !is_plain(token, tables.casing()) {
         return spelling::lemma(tables, user, token, sentence_initial, options, user_empty);
@@ -702,6 +650,7 @@ fn lemma_after_exact<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
             respelled: false,
         },
         user,
+        external,
     )
 }
 
@@ -762,32 +711,91 @@ pub fn in_context<'a, T: Tables + ?Sized>(
     answer
 }
 
-/// The lemma that the words beside an ambiguous one choose over its usual one.
+/// The words around a token of which the caller knows the nearest at most.
+pub fn nearest<'w>(previous: Option<&'w str>, next: Option<&'w str>) -> [&'w str; 4] {
+    let [previous, next] = [previous, next].map(Option::unwrap_or_default);
+    let beyond = |word, edge| if word == edge { edge } else { "" };
+    [
+        beyond(previous, SENTENCE_START),
+        previous,
+        next,
+        beyond(next, SENTENCE_END),
+    ]
+}
+
+/// The lemma that the words around an ambiguous one choose over its usual one: two
+/// on each side, as [`words_around`](crate::format::words_around) gives them, empty where
+/// one is not known.
 pub fn chosen_beside<'a, 'w, T: Tables + ?Sized>(
     tables: &'a T,
     token: &str,
-    beside: impl FnOnce() -> (&'w str, &'w str),
+    beside: impl FnOnce() -> [&'w str; 4],
 ) -> Option<&'a str> {
     let model = tables.neighbours()?;
-    let casing = tables.casing();
-    let form = model.form(token).or_else(|| {
-        if is_plain(token, casing) {
+    let form = ambiguous(tables, model, token, Neighbours::form_key(token))?;
+    model.lemma(form, &question(tables, model, form, beside())?)
+}
+
+/// The number of a word with several lemmas; `key` is that of the token.
+fn ambiguous<T: Tables + ?Sized>(
+    tables: &T,
+    model: &Neighbours,
+    token: &str,
+    key: u64,
+) -> Option<u32> {
+    model.form(key).or_else(|| {
+        if is_plain(token, tables.casing()) {
             return None;
         }
-        model.form(&spelling::stored(tables, nfc(token)))
-    })?;
-    let (previous, next) = beside();
-    // A word on its own is no sentence of one word: nothing speaks for a lemma.
+        let stored = spelling::stored(tables, nfc(token));
+        model.form(Neighbours::form_key(&stored))
+    })
+}
+
+/// What an ambiguous word asks the words around it.
+fn question<T: Tables + ?Sized>(
+    tables: &T,
+    model: &Neighbours,
+    form: u32,
+    words: [&str; 4],
+) -> Option<Question> {
+    if model.edges().is_some() {
+        return model.question(words.map(|word| beside(tables, word, Neighbours::form_key(word))));
+    }
+    let [_, previous, next, _] = words;
+    // See [`Neighbours::question`].
     if (previous, next) == (SENTENCE_START, SENTENCE_END) {
         return None;
     }
-    let stored = |word| {
-        if is_plain_lowercase(word, casing) {
-            return Cow::Borrowed(word);
-        }
-        spelling::stored(tables, context_word(word, casing))
+    let [previous, next] = [previous, next].map(|word| beside_spelled(tables, word));
+    model.by_slot(form, &previous, &next)
+}
+
+/// A word as the neighbours know it; `key` is that of the token. The names of the edges
+/// of a sentence stand for them and an empty text for an unknown word, also where they
+/// are tokens of a text.
+fn beside<T: Tables + ?Sized>(tables: &T, token: &str, key: u64) -> Beside {
+    match token {
+        "" => return Beside::default(),
+        SENTENCE_START | SENTENCE_END => return Beside::edge(token),
+        _ => {}
+    }
+    let stored = beside_spelled(tables, token);
+    let key = match stored {
+        Cow::Borrowed(_) => key,
+        Cow::Owned(_) => Neighbours::form_key(&stored),
     };
-    model.lemma(form, &stored(previous), &stored(next))
+    let tag = tables.usual_tags().map(|tags| tags.of(&stored, key));
+    Beside::of(&stored, key, tag.unwrap_or_default())
+}
+
+/// The spelling under which a word speaks for the lemmas of those beside it.
+fn beside_spelled<'w, T: Tables + ?Sized>(tables: &T, word: &'w str) -> Cow<'w, str> {
+    let casing = tables.casing();
+    if is_plain_lowercase(word, casing) {
+        return Cow::Borrowed(word);
+    }
+    spelling::stored(tables, context_word(word, casing))
 }
 
 /// An answer with the lemma that [`chosen_beside`] gave. It yields to a user's
@@ -1008,6 +1016,7 @@ fn token_span_answer<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
                 respelled: false,
             },
             &NoUser,
+            None,
         )
     };
     let mut answer = if plain {
@@ -1256,7 +1265,7 @@ pub fn answered_with_user<T: Tables + ?Sized>(
     sentence_initial: bool,
     options: Options,
 ) -> bool {
-    lemma_with_user(tables, user, token, sentence_initial, options)
+    lemma_with_layer(tables, user, token, sentence_initial, options)
         .source
         .is_known()
 }

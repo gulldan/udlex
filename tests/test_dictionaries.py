@@ -11,6 +11,7 @@ import json
 import random
 import tarfile
 import unicodedata
+import zipfile
 from collections import Counter
 from typing import TYPE_CHECKING, ClassVar, Literal
 
@@ -179,6 +180,15 @@ def test_disagreeing_readme_and_license_count_as_noncommercial(tmp_path: Path) -
     assert found["noncommercial"]
     assert found["requires_license_review"]
     assert found["license"] == "CC-BY-NC-SA-4.0"
+
+
+def test_a_search_pattern_is_no_lemma() -> None:
+    rows = [
+        ["1", "Nahtlos", '"^[a-zäöü].+los$"', "ADJ"],
+        ["2", '"', '"', "PUNCT"],
+        ["3", "^^", "^^", "SYM"],
+    ]
+    assert splits.item("de_hdt", rows, "block")["lemmas"] == [None, '"', "^^"]
 
 
 def test_official_splits_drop_test_sentences_seen_in_train(tmp_path: Path) -> None:
@@ -532,17 +542,59 @@ def test_parts_name_files_and_drop_unshipped_dictionaries() -> None:
             "meta.json",
             "neighbours.bin",
             "strings.txt",
+            "usual_tags.bin",
         )
     }
     parts = package.table_parts(
         entry, runtime, {"sources": {"w": {"rows": 0, "changed": 0}}}
     )
     assert [(p["part"], p["files"], p["license"]) for p in parts] == [
-        ("corpus", ["exact.hybrid", "neighbours.bin"], "CC-BY-4.0"),
+        ("corpus", ["exact.hybrid", "neighbours.bin", "usual_tags.bin"], "CC-BY-4.0"),
         ("shared", ["guesser.bin", "meta.json", "strings.txt"], "CC-BY-4.0"),
     ]
     assert parts[0]["rows"] == {"exact": 3}
     assert package.license_url("CC-BY-NC-SA-3.0").endswith("/by-nc-sa/3.0/")
+
+
+def test_a_package_names_the_format_and_the_release_that_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(package, "FORMAT_VERSION", 78)
+    monkeypatch.setattr(package, "MIN_CORE_RELEASE", "1.23.4")
+    train = tmp_path / "train.jsonl"
+    choose.write_jsonl(train, [{"tokens": ["mice"], "lemmas": ["mouse"]}])
+    row = {
+        "iso639_3": "xyz",
+        "language": "Toy",
+        "mode": "no-lemmas",
+        "treebank": None,
+        "config": None,
+    }
+    folder = tmp_path / "build" / "xyz"
+    choose.build(folder / "lexicon" / "xyz", row, train, None, [])
+    source = {
+        "id": "wiktionary-en",
+        "members": ["wiktionary-en"],
+        "family": "wiktionary",
+        "license": "CC-BY-SA-4.0",
+        "pairs_sha256": "0" * 64,
+    }
+    decision = {
+        "sources": [source],
+        "excluded": [],
+        "order": ["wiktionary-en"],
+        "options": {},
+        "outcome": {"entries": {}},
+    }
+    (folder / "decision.json").write_text(json.dumps(decision), encoding="utf-8")
+    (tmp_path / "packages").mkdir()
+    entry = package.package_one("xyz", row, tmp_path, tmp_path, "0" * 40)
+    assert entry is not None
+    with zipfile.ZipFile(tmp_path / "packages" / entry["wheel"]["name"]) as wheel:
+        files = {name.rpartition("/")[2]: wheel.read(name) for name in wheel.namelist()}
+    assert b"\nRequires-Dist: udlex (>=1.23.4,<2)\n" in files["METADATA"]
+    assert json.loads(files["udlex_dict_xyz.json"])["format_version"] == 78
+    assert json.loads(files["SOURCES.json"])["bundle_format"] == 78
 
 
 def test_new_build_is_scored_against_a_released_catalog(

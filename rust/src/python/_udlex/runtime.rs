@@ -1,18 +1,15 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::ffi::CStr;
-use std::hash::{BuildHasherDefault, Hasher};
-use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use pyo3::exceptions::{PyDeprecationWarning, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
-use pyo3::sync::{MutexExt, PyOnceLock};
-use pyo3::types::{PyList, PySequence, PyString, PyTuple};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyList, PySequence, PyString};
 
 use crate::lexicon::{self, RuntimeLexicon};
 use crate::probe::{Answer, Options};
@@ -20,7 +17,7 @@ use crate::probe::{Answer, Options};
 #[path = "runtime/config.rs"]
 mod config;
 
-use super::support::{interpreter_id, to_py};
+use super::support::{Layout, Texts, Tokens, interpreter_id, string, text_of, to_py};
 use config::RuntimeConfig;
 
 /// One lemma together with the stage that produced it.
@@ -143,17 +140,20 @@ fn deprecated(py: Python<'_>, warned: &AtomicBool, message: &CStr) -> PyResult<(
     PyErr::warn(py, &py.get_type::<PyDeprecationWarning>(), message, 1)
 }
 
-/// Takes a token list into a tuple, which keeps every token alive while its text
-/// is read, and refuses the one mistake that would pass for a list.
-fn tokens_of<'py>(tokens: &Bound<'py, PyAny>, method: &str) -> PyResult<Bound<'py, PyTuple>> {
+/// Takes the tokens into a list of our own, where the lemmas will take their places,
+/// and refuses the one mistake that would pass for a list.
+fn tokens_of<'py>(tokens: &Bound<'py, PyAny>, method: &str) -> PyResult<Tokens<'py>> {
     if tokens.is_instance_of::<PyString>() {
         return Err(PyTypeError::new_err(format!(
             "{method}() takes a list of tokens, not a str: split the text into \
              tokens first, or call lemma() for one word"
         )));
     }
+    if tokens.is_exact_instance_of::<PyList>() {
+        return Tokens::of(tokens);
+    }
     if let Ok(sequence) = tokens.cast::<PySequence>() {
-        return sequence.to_tuple();
+        return Tokens::of(sequence.to_tuple()?.as_any());
     }
     // An array or a table column is not a `collections.abc.Sequence`. Its own
     // method takes the texts out several times faster than iteration.
@@ -161,44 +161,11 @@ fn tokens_of<'py>(tokens: &Bound<'py, PyAny>, method: &str) -> PyResult<Bound<'p
         if let Some(texts) = tokens.getattr_opt(method)?
             && let Ok(list) = texts.call0()?.cast_into::<PyList>()
         {
-            return Ok(list.to_tuple());
+            return Tokens::of(list.to_tuple().as_any());
         }
     }
-    PyTuple::new(tokens.py(), tokens.extract::<Vec<Bound<'_, PyAny>>>()?)
-}
-
-/// The text of every token in `rows`.
-fn texts_of<'a>(tokens: &'a Bound<'_, PyTuple>, rows: Range<usize>) -> PyResult<Vec<&'a str>> {
-    let mut texts = Vec::with_capacity(rows.len());
-    for row in rows {
-        texts.push(tokens.get_borrowed_item(row)?.extract()?);
-    }
-    Ok(texts)
-}
-
-/// Hashes an address with one multiply; addresses are not adversarial.
-#[derive(Default)]
-struct AddressHasher(u64);
-
-impl Hasher for AddressHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.write_u64(u64::from(byte));
-        }
-    }
-
-    fn write_u64(&mut self, value: u64) {
-        let mixed = (self.0 ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.0 = mixed ^ (mixed >> 32);
-    }
-
-    fn write_usize(&mut self, value: usize) {
-        self.write_u64(value as u64);
-    }
+    let tokens = PyList::new(tokens.py(), tokens.extract::<Vec<Bound<'_, PyAny>>>()?)?;
+    Tokens::of(&tokens)
 }
 
 /// Shorter batches keep the interpreter: handing it over takes longer than their
@@ -242,38 +209,77 @@ fn look_up<T: Send>(
     found
 }
 
-/// Python strings of the lemmas a table answered, keyed by their address in
-/// the lexicon's storage, which is immutable while the object lives. A lemma
-/// that repeats costs one hash probe and an incref instead of a UTF-8 decode.
+/// Python strings of the lemmas that a table has answered last, four at each place
+/// that the address of a text gives. The text never moves while the lexicon lives,
+/// and a lemma that returns costs one look instead of a new string.
 #[derive(Default)]
-struct LemmaStrings(HashMap<usize, Py<PyString>, BuildHasherDefault<AddressHasher>>);
+struct LemmaStrings {
+    places: Vec<Place>,
+    kept: usize,
+}
 
-/// Past this many distinct lemmas new ones are decoded without being kept.
-const LEMMA_STRINGS_LIMIT: usize = 1 << 16;
+/// The strings that share a line of the cache, the latest first. Each has the address
+/// of its text and, in the lowest two bytes, the length.
+#[derive(Default)]
+#[repr(align(64))]
+struct Place([Option<(u64, Py<PyString>)>; 4]);
+
+/// How many places there are, at first and in a long text.
+const PLACES: std::ops::RangeInclusive<usize> = 1 << 6..=1 << 12;
 
 impl LemmaStrings {
     fn object<'py>(&mut self, py: Python<'py>, lemma: &str) -> Bound<'py, PyString> {
-        let key = lemma.as_ptr() as usize;
-        if let Some(object) = self.0.get(&key) {
+        let (address, length) = (lemma.as_ptr() as u64, lemma.len() as u64);
+        if address >> 48 != 0 || length >> 16 != 0 {
+            return string(py, lemma);
+        }
+        let text = address << 16 | length;
+        if let Some(Place(strings)) = self.places.get(self.place(text))
+            && let Some((_, object)) = strings.iter().flatten().find(|kept| kept.0 == text)
+        {
             return object.bind(py).clone();
         }
-        let object = PyString::new(py, lemma);
-        if self.0.len() < LEMMA_STRINGS_LIMIT {
-            self.0.insert(key, object.clone().unbind());
+        let object = string(py, lemma);
+        if self.kept >= self.places.len() && self.places.len() < *PLACES.end() {
+            let more = self.places.len().saturating_mul(4).max(*PLACES.start());
+            let before = std::mem::take(&mut self.places);
+            self.places.resize_with(more, Place::default);
+            before
+                .into_iter()
+                .flat_map(|place| place.0)
+                .flatten()
+                .for_each(|kept| self.keep(kept));
         }
+        self.kept = self.kept.saturating_add(1);
+        self.keep((text, object.clone().unbind()));
         object
+    }
+
+    const fn place(&self, text: u64) -> usize {
+        (text.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as usize
+            & self.places.len().wrapping_sub(1)
+    }
+
+    fn keep(&mut self, kept: (u64, Py<PyString>)) {
+        let place = self.place(kept.0);
+        if let Some(Place(strings)) = self.places.get_mut(place) {
+            strings.rotate_right(1);
+            strings[0] = Some(kept);
+        }
     }
 }
 
 impl std::fmt::Debug for LemmaStrings {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "LemmaStrings({})", self.0.len())
+        formatter
+            .debug_struct("LemmaStrings")
+            .finish_non_exhaustive()
     }
 }
 
-/// The cache, locked on first need so unchanged answers never take it. Nobody
-/// makes a container while holding it: Python 3.11 then runs finalizers, which
-/// may ask the same lexicon.
+/// The kept strings, locked on first need so unchanged answers never take them.
+/// Whoever finds them locked makes strings of its own: a finalizer that asks the
+/// same lexicon must not wait for its caller.
 type Strings<'a> = Option<MutexGuard<'a, LemmaStrings>>;
 
 /// Whether answers share one cached string per lemma. Under a GIL the cache
@@ -282,9 +288,11 @@ fn share_lemma_strings(py: Python<'_>) -> bool {
     static SHARE: PyOnceLock<bool> = PyOnceLock::new();
     *SHARE.get_or_init(py, || {
         // `sys._is_gil_enabled` is missing before 3.13, which has no t-build.
-        py.import("sys")
-            .and_then(|sys| sys.getattr("_is_gil_enabled")?.call0()?.extract())
-            .unwrap_or(true)
+        let asked = || {
+            let sys = py.import("sys")?;
+            sys.getattr("_is_gil_enabled")?.call0()?.extract()
+        };
+        Layout::known(py).is_some() || asked().unwrap_or(true)
     })
 }
 
@@ -355,20 +363,18 @@ impl Lexicon {
         // produced today and would be the one unstable address, so it is
         // decoded rather than keyed.
         let Cow::Borrowed(text) = lemma else {
-            return PyString::new(py, lemma);
+            return string(py, lemma);
         };
         if !share_lemma_strings(py)
             || surface.as_bytes().as_ptr_range().contains(&text.as_ptr())
         {
-            return PyString::new(py, text);
+            return string(py, text);
         }
-        strings
-            .get_or_insert_with(|| {
-                self.lemma_strings
-                    .lock_py_attached(py)
-                    .unwrap_or_else(PoisonError::into_inner)
-            })
-            .object(py, text)
+        if strings.is_none() {
+            *strings = self.lemma_strings.try_lock().ok();
+        }
+        let kept = strings.as_mut();
+        kept.map_or_else(|| string(py, text), |strings| strings.object(py, text))
     }
 
     fn answer_object<'py>(
@@ -458,42 +464,30 @@ impl Lexicon {
         lemma_or_info(PyString::new(py, &answer.lemma), answer.source, info)
     }
 
-    /// A copy of the tokens with every changed lemma put in its place.
-    fn lemma_list<'a, 'py>(
+    /// The rows whose lemma is another text than the token, and its string.
+    fn changed<'a, 'py>(
         &'a self,
-        tokens: &Bound<'py, PyTuple>,
-        answers: impl Iterator<Item = (&'a str, &'a Cow<'a, str>)>,
-    ) -> PyResult<Bound<'py, PyList>> {
-        let lemmas = tokens.to_list();
-        self.put_lemmas(&lemmas, 0, answers)?;
-        Ok(lemmas)
-    }
-
-    /// Puts every changed lemma in its place, the first answer being row `first`.
-    fn put_lemmas<'a>(
-        &'a self,
-        lemmas: &Bound<'_, PyList>,
-        first: usize,
-        answers: impl Iterator<Item = (&'a str, &'a Cow<'a, str>)>,
-    ) -> PyResult<()> {
+        py: Python<'py>,
+        answers: impl Iterator<Item = (usize, (&'a str, &'a Cow<'a, str>))>,
+    ) -> Vec<(usize, Bound<'py, PyString>)> {
         let mut strings = None;
-        for (index, (token, lemma)) in (first..).zip(answers) {
-            if lemma != token {
-                let lemma = self.lemma_object(lemmas.py(), &mut strings, token, lemma);
-                lemmas.set_item(index, lemma)?;
+        let mut changed = Vec::with_capacity(answers.size_hint().0 / 2);
+        answers.for_each(|(row, (token, lemma))| {
+            let same = (lemma.as_ptr(), lemma.len()) == (token.as_ptr(), token.len());
+            if !same && lemma != token {
+                changed.push((row, self.lemma_object(py, &mut strings, token, lemma)));
             }
-        }
-        drop(strings);
-        Ok(())
+        });
+        changed
     }
 
-    /// One `LemmaInfo` per token, holding the string `lemma_list` would give.
+    /// One `LemmaInfo` per token, holding the string that a list of lemmas would.
     fn info_list<'a, 'py>(
         &'a self,
-        tokens: &Bound<'py, PyTuple>,
+        py: Python<'py>,
+        tokens: &Tokens<'py>,
         answers: impl Iterator<Item = (&'a str, &'a Answer<'a>)>,
     ) -> PyResult<Bound<'py, PyList>> {
-        let py = tokens.py();
         let mut strings = None;
         let mut infos = Vec::with_capacity(tokens.len());
         for (object, (token, answer)) in tokens.iter().zip(answers) {
@@ -525,17 +519,26 @@ impl Lexicon {
             .map(|mask| mask.map(|mask| mask.get(first..).unwrap_or_default()));
         let row =
             |index| batch_call_options(self.options, index, sentence_initial, protected, entities);
+        let usual = protected.is_none() && entities.is_none() && self.is_usual();
         look_up(py, tokens.len(), kept, || {
-            let mut lemmas = self.inner.lemmatize_with(tokens, row);
-            if beside {
-                self.inner.choose_beside(tokens, row, |index, answer| {
-                    if let Some(lemma) = lemmas.get_mut(index) {
-                        *lemma = answer.lemma;
-                    }
-                });
+            if usual {
+                // Options that the compiler knows cost the tokens nothing.
+                let row = |index| (row(index).0, Options::default());
+                return self.inner.lemmatize_with(tokens, beside, row);
             }
-            lemmas
+            self.inner.lemmatize_with(tokens, beside, row)
         })
+    }
+
+    /// Whether a token without a mask is looked up as by default. Where there is no
+    /// user dictionary, it does not matter whether to ask one.
+    fn is_usual(&self) -> bool {
+        let options = self.options.for_call(false, false);
+        let use_user = options.use_user || matches!(self.inner, RuntimeLexicon::Base(_));
+        Options {
+            use_user,
+            ..options
+        } == Options::default()
     }
 
     /// The same batch with the stage of every answer; each token is probed once.
@@ -551,67 +554,61 @@ impl Lexicon {
         let row =
             |index| batch_call_options(self.options, index, sentence_initial, protected, entities);
         Ok(look_up(py, tokens.len(), kept, || {
-            let ask = |(index, token): (usize, &&'a str)| {
-                let (initial, options) = row(index);
-                self.inner.lemma_with_info(token, initial, options)
-            };
-            let mut answers: Vec<_> = tokens.iter().enumerate().map(ask).collect();
-            if beside {
-                self.inner.choose_beside(tokens, row, |index, answer| {
-                    if let Some(place) = answers.get_mut(index) {
-                        *place = answer;
-                    }
-                });
-            }
-            answers
+            self.inner.answers_with(tokens, beside, row)
         }))
     }
 
     fn lemmatize_info<'py>(
         &self,
         py: Python<'py>,
-        tokens: &Bound<'py, PyTuple>,
+        tokens: &Tokens<'py>,
         masks: Masks<'_>,
         beside: bool,
     ) -> PyResult<Bound<'py, PyList>> {
-        let texts = texts_of(tokens, 0..tokens.len())?;
-        let answers = self.answers_of(py, &texts, masks, beside, &mut Kept::default())?;
-        self.info_list(tokens, texts.iter().copied().zip(&answers))
+        let texts = Texts::of(py, std::iter::once((tokens, 0..tokens.len())))?;
+        let texts = texts.all();
+        let answers = self.answers_of(py, texts, masks, beside, &mut Kept::default())?;
+        self.info_list(py, tokens, texts.iter().copied().zip(&answers))
     }
 
     /// One list of answers for each sentence, all looked up together.
     fn sentence_lists<'py>(
         &self,
         py: Python<'py>,
-        sentences: &[Bound<'py, PyTuple>],
+        mut sentences: Vec<Tokens<'py>>,
         info: bool,
         beside: bool,
         kept: &mut Kept,
     ) -> PyResult<Vec<Bound<'py, PyList>>> {
         // Reuse the single-sentence loop with explicit sentence boundaries.
-        let (mut texts, mut starts) = (Vec::new(), Vec::new());
-        for sentence in sentences {
-            for (index, token) in sentence.iter_borrowed().enumerate() {
-                texts.push(token.extract::<&str>()?);
-                starts.push(index == 0);
-            }
-        }
+        let rows = |sentence: &Tokens<'_>| 0..sentence.len();
+        let texts = Texts::of(
+            py,
+            sentences.iter().map(|sentence| (sentence, rows(sentence))),
+        )?;
+        let starts = sentences.iter().flat_map(rows).map(|index| index == 0);
+        let starts = starts.collect::<Vec<_>>();
+        let texts = texts.all();
         let masks = (Some(starts.as_slice()), None, None);
         if info {
-            let answers = self.answers_of(py, &texts, masks, beside, kept)?;
+            let answers = self.answers_of(py, texts, masks, beside, kept)?;
             let mut answers = texts.iter().copied().zip(&answers);
-            sentences
+            return sentences
                 .iter()
-                .map(|sentence| self.info_list(sentence, answers.by_ref()))
-                .collect()
-        } else {
-            let lemmas = self.lemmas_of(py, &texts, 0, masks, beside, kept);
-            let mut answers = texts.iter().copied().zip(&lemmas);
-            sentences
-                .iter()
-                .map(|sentence| self.lemma_list(sentence, answers.by_ref().take(sentence.len())))
-                .collect()
+                .map(|sentence| self.info_list(py, sentence, answers.by_ref()))
+                .collect();
         }
+        let lemmas = self.lemmas_of(py, texts, 0, masks, beside, kept);
+        let changed = self.changed(py, texts.iter().copied().zip(&lemmas).enumerate());
+        let (mut changed, mut first) = (changed.into_iter().peekable(), 0_usize);
+        for sentence in &mut sentences {
+            let end = first.saturating_add(sentence.len());
+            while let Some((row, lemma)) = changed.next_if(|(row, _)| *row < end) {
+                sentence.put(row.saturating_sub(first), lemma)?;
+            }
+            first = end;
+        }
+        Ok(sentences.into_iter().map(Tokens::give).collect())
     }
 
     /// Whether the neighbours have a say: by default where they learned to.
@@ -625,41 +622,46 @@ impl Lexicon {
     fn lemmatize_context<'py>(
         &self,
         py: Python<'py>,
-        tokens: &Bound<'py, PyTuple>,
+        mut tokens: Tokens<'py>,
         (sentence_initial, protected, entities): Masks<'_>,
         upos: Option<&[PyBackedStr]>,
         beside: bool,
         info: bool,
     ) -> PyResult<Bound<'py, PyList>> {
-        let texts = texts_of(tokens, 0..tokens.len())?;
+        let texts = Texts::of(py, std::iter::once((&tokens, 0..tokens.len())))?;
+        let texts = texts.all();
         validate_mask("upos", upos, texts.len())?;
         validate_masks(texts.len(), (sentence_initial, protected, entities))?;
         let answers: Vec<Answer<'_>> = look_up(py, texts.len(), &mut Kept::default(), || {
-            let opens = |index| batch_call_options(self.options, index, sentence_initial, None, None).0;
+            let opens =
+                |index| batch_call_options(self.options, index, sentence_initial, None, None).0;
             texts
                 .iter()
                 .enumerate()
                 .map(|(index, token)| {
-                    let (initial, options) =
-                        batch_call_options(self.options, index, sentence_initial, protected, entities);
-                    let (previous, next) = crate::format::neighbours(&texts, index, opens);
+                    let (initial, options) = batch_call_options(
+                        self.options,
+                        index,
+                        sentence_initial,
+                        protected,
+                        entities,
+                    );
+                    let words = || crate::format::words_around(texts, index, opens);
+                    let words = beside.then(words).unwrap_or_default();
                     let tag = upos.and_then(|tags| tags.get(index)).map(|tag| &**tag);
-                    self.inner.lemma_in_context(
-                        token,
-                        initial,
-                        options,
-                        tag,
-                        beside.then_some(previous),
-                        beside.then_some(next),
-                    )
+                    self.inner
+                        .lemma_among(token, initial, options, tag, words)
                 })
                 .collect()
         });
         if info {
-            return self.info_list(tokens, texts.iter().copied().zip(&answers));
+            return self.info_list(py, &tokens, texts.iter().copied().zip(&answers));
         }
         let lemmas = answers.iter().map(|answer| &answer.lemma);
-        self.lemma_list(tokens, texts.iter().copied().zip(lemmas))
+        for (row, lemma) in self.changed(py, texts.iter().copied().zip(lemmas).enumerate()) {
+            tokens.put(row, lemma)?;
+        }
+        Ok(tokens.give())
     }
 }
 
@@ -751,10 +753,18 @@ impl Lexicon {
         entity: bool,
         info: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let text = token.to_str()?;
+        let mut buffer = Vec::new();
+        let text = text_of(token, &mut buffer)?;
         let options = self.options.for_call(protected, entity);
-        let answer = self.inner.lemma_with_info(text, sentence_initial, options);
-        self.answer_object(py, token, text, &answer, info)
+        if info {
+            let answer = self.inner.lemma_with_info(text, sentence_initial, options);
+            return self.answer_object(py, token, text, &answer, info);
+        }
+        let lemma = self.inner.lemma_with(text, sentence_initial, options);
+        if lemma == text {
+            return Ok(token.clone().into_any());
+        }
+        Ok(self.lemma_object(py, &mut None, text, &lemma).into_any())
     }
 
     /// Deprecated spelling of `lemma(..., info=True)`.
@@ -920,7 +930,7 @@ impl Lexicon {
         upos: Option<Vec<PyBackedStr>>,
         context: Option<bool>,
     ) -> PyResult<Bound<'py, PyList>> {
-        let tokens = tokens_of(tokens, "lemmatize")?;
+        let mut tokens = tokens_of(tokens, "lemmatize")?;
         let beside = self.beside(context);
         let masks = (
             sentence_initial.as_deref(),
@@ -928,25 +938,32 @@ impl Lexicon {
             entities.as_deref(),
         );
         if upos.is_some() || context == Some(true) {
-            return self.lemmatize_context(py, &tokens, masks, upos.as_deref(), beside, info);
+            return self.lemmatize_context(py, tokens, masks, upos.as_deref(), beside, info);
         }
         if info {
             self.lemmatize_info(py, &tokens, masks, beside)
         } else {
             validate_masks(tokens.len(), masks)?;
-            let lemmas = tokens.to_list();
-            let mut kept = Kept::default();
+            let (mut kept, mut held) = (Kept::default(), Vec::new());
             for first in (0..tokens.len()).step_by(PIECE) {
-                // The neighbours of the first and the last token come along.
-                let start = first.saturating_sub(1);
-                let end = first.saturating_add(PIECE);
-                let texts = texts_of(&tokens, start..tokens.len().min(end.saturating_add(1)))?;
-                let found = self.lemmas_of(py, &texts, start, masks, beside, &mut kept);
-                let answers = texts.iter().copied().zip(&found);
-                let answers = answers.take(end.saturating_sub(start));
-                self.put_lemmas(&lemmas, first, answers.skip(first.saturating_sub(start)))?;
+                // Two neighbours of the first and of the last token come along.
+                let start = first.saturating_sub(2);
+                let end = tokens.len().min(first.saturating_add(PIECE));
+                let rows = start..tokens.len().min(end.saturating_add(2));
+                let texts = Texts::of(py, std::iter::once((&tokens, rows)))?;
+                let words = texts.all();
+                let found = self.lemmas_of(py, words, start, masks, beside, &mut kept);
+                let answers = (start..end).zip(words.iter().copied().zip(&found));
+                let mut changed = self.changed(py, answers.skip(first.saturating_sub(start)));
+                // The next piece, if there is one, will ask for the last two tokens again.
+                let last = end.saturating_sub(if end < tokens.len() { 2 } else { 0 });
+                let last = changed.split_off(changed.partition_point(|(row, _)| *row < last));
+                let before = std::mem::replace(&mut held, last);
+                for (row, lemma) in before.into_iter().chain(changed) {
+                    tokens.put(row, lemma)?;
+                }
             }
-            Ok(lemmas)
+            Ok(tokens.give())
         }
     }
 
@@ -974,12 +991,17 @@ impl Lexicon {
             tokens = tokens.saturating_add(sentence.len());
             piece.push(sentence);
             if tokens >= PIECE {
-                lists.extend(self.sentence_lists(py, &piece, info, beside, &mut kept)?);
-                piece.clear();
+                lists.extend(self.sentence_lists(
+                    py,
+                    std::mem::take(&mut piece),
+                    info,
+                    beside,
+                    &mut kept,
+                )?);
                 tokens = 0;
             }
         }
-        lists.extend(self.sentence_lists(py, &piece, info, beside, &mut kept)?);
+        lists.extend(self.sentence_lists(py, piece, info, beside, &mut kept)?);
         PyList::new(py, lists)
     }
 

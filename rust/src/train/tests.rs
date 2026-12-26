@@ -1,5 +1,4 @@
 use crate::format::{SelectionSample, SpanMultiword};
-use crate::guesser;
 use crate::normalization::Casing;
 use crate::probe::{self, Options};
 use crate::rule::CaseAction;
@@ -9,7 +8,7 @@ use super::evaluation::round3;
 use super::writing::pack;
 use super::*;
 
-fn pair(form: &str, lemma: &str) -> Pair {
+pub fn pair(form: &str, lemma: &str) -> Pair {
     Pair {
         form: form.to_owned(),
         lemma: lemma.to_owned(),
@@ -990,42 +989,6 @@ fn canonical_equivalents_and_turkic_case_share_lookup_keys() {
 }
 
 #[test]
-fn leaving_hopeless_lemmas_unweighed_finds_the_same_best_one() {
-    let stems = [
-        "café", "table", "île", "forêt", "Paris", "loup", "élève", "chat", "clé", "rose",
-    ];
-    let pairs: Vec<Pair> = stems
-        .iter()
-        .flat_map(|stem| {
-            let forms = ["", "s", "es", "ement"].map(|ending| format!("{stem}{ending}"));
-            forms.map(|form| pair(&form, stem))
-        })
-        .collect();
-    let guesser = learn_guesser(&pairs, &Dictionary::default(), None, Casing::Root).unwrap();
-    let further = [
-        "cafes", "Forets", "CLES", "eleves", "tentes", "Iles", "fêtes", "s", "éès",
-    ];
-    for form in further
-        .into_iter()
-        .chain(pairs.iter().map(|pair| &*pair.form))
-    {
-        for opens in [false, true] {
-            let lowered = Casing::Root.lowercase(form);
-            let word = guesser.word(form, &lowered, opens, None);
-            let best = guesser.best(&word).unwrap();
-            let all = guesser.candidates::<guesser::Score>(&word, None);
-            let (scores, place) = all.into_evidence(&best);
-            let highest = scores.iter().map(|score| score.0).fold(f32::MIN, f32::max);
-            assert_eq!(
-                place,
-                scores.iter().position(|score| score.0 >= highest),
-                "{form}"
-            );
-        }
-    }
-}
-
-#[test]
 fn a_rule_answer_is_composed_where_its_suffix_meets_the_stem() {
     let pairs = ["tabs", "robs", "cubs", "webs", "jobs"]
         .map(|form| pair(form, &form.replace('s', "\u{301}")));
@@ -1228,5 +1191,22 @@ fn suffix_rules_never_rewrite_a_token_without_letters() {
     // …but punctuation, digits and symbols keep their own spelling.
     for token in [".", "1987.", "§."] {
         assert_eq!(view.lemma(token, false), token);
+    }
+}
+
+#[test]
+fn a_change_does_harm_only_beyond_what_chance_explains() {
+    let harms = |mended: usize, spoilt: usize| {
+        let turned = |right: bool| {
+            let mended = std::iter::repeat_n(Some(right), mended);
+            let spoilt = std::iter::repeat_n(Some(!right), spoilt);
+            let same = [None, Some(true), Some(false)];
+            mended.chain(spoilt).chain(same).collect::<Vec<_>>()
+        };
+        does_harm(&turned(false), &turned(true))
+    };
+    assert!(harms(0, 20));
+    for (mended, spoilt) in [(0, 0), (4, 9), (20, 0)] {
+        assert!(!harms(mended, spoilt), "{mended} {spoilt}");
     }
 }

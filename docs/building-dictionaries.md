@@ -53,6 +53,12 @@ kanji and kana count as one script.
 `udlex --bundle my-bundle verify` checks that every lexicon in the directory
 opens; `udlex --bundle my-bundle languages` lists them.
 
+When a later version of udlex stores tables in a newer format,
+`udlex --bundle my-bundle compile` writes those of your dictionaries anew from the
+source tables that a build keeps beside them. What was learned from a treebank, the
+guesser and the choice by neighbours, stays in the older format, which udlex goes on
+reading, until you build the dictionary again.
+
 A rebuild adds a generation and keeps the earlier ones, because a running
 program may still read them; `udlex compile --prune` deletes only their source
 tables. When every program has loaded the dictionary again and no build is
@@ -85,9 +91,12 @@ ship when they gain on it.
 The release packages are built with two more options, which learn from the
 corpus. `context_keys=True` learns when the neighbouring words or the `upos` tag
 of an ambiguous form call for another lemma than its usual one. `guesser=True`
-learns to guess unknown words by all that is known about them: the suffix rules,
-the tables and the letters. With `dev`, each ships only if it makes the answers
-on `dev` better.
+learns to write the lemmas of unknown words letter by letter, and to choose among
+the likely ones by what the tables and the dictionaries know: such words get the
+right lemma more often than with the rules alone, and the build takes longer. A
+corpus of fewer than 50 different pairs of a word and its lemma is too small to learn
+that from. With `dev`, each ships unless it makes the answers on `dev` worse than
+chance explains.
 
 ## The release pipeline
 

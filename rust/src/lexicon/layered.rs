@@ -2,15 +2,17 @@
 
 use std::borrow::Cow;
 
-use super::runtime::put;
 use super::{Error, Lexicon, Meta, Result};
 use crate::probe::{self, Options};
+use crate::recent::Recent;
 use crate::{UserDictionary, UserDictionaryMeta};
 
 /// Immutable composition of a trained base lexicon and a manual user layer.
 pub struct LayeredLexicon {
     base: Lexicon,
     user: UserDictionary,
+    /// The words that both have answered together. The base keeps those of its own.
+    recent: Recent,
 }
 
 impl std::fmt::Debug for LayeredLexicon {
@@ -19,7 +21,7 @@ impl std::fmt::Debug for LayeredLexicon {
             .debug_struct("LayeredLexicon")
             .field("base", &self.base)
             .field("user", &self.user)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -50,7 +52,8 @@ impl LayeredLexicon {
                 ),
             });
         }
-        Ok(Self { base, user })
+        let recent = Recent::default();
+        Ok(Self { base, user, recent })
     }
 
     /// Trained base snapshot.
@@ -150,12 +153,8 @@ impl LayeredLexicon {
         sentence_initial: bool,
         options: Options,
     ) -> probe::Answer<'a> {
-        let answer =
-            probe::lemma_with_user(&self.base, &self.user, token, sentence_initial, options);
-        if self.base.surface_case() {
-            return self.base.recased(answer, token, sentence_initial);
-        }
-        answer
+        self.batch(&[], false, |_| (sentence_initial, options))
+            .answer(token)
     }
 
     /// See [`Lexicon::lemma_in_context`]; a user-layer answer is never overridden.
@@ -169,10 +168,22 @@ impl LayeredLexicon {
         previous: Option<&str>,
         next: Option<&str>,
     ) -> probe::Answer<'a> {
+        let words = probe::nearest(previous, next);
+        self.lemma_among(token, sentence_initial, options, upos, words)
+    }
+
+    /// See [`Lexicon::lemma_among`].
+    fn lemma_among<'a>(
+        &'a self,
+        token: &'a str,
+        sentence_initial: bool,
+        options: Options,
+        upos: Option<&str>,
+        words: [&str; 4],
+    ) -> probe::Answer<'a> {
         let answer = self.lemma_with_info(token, sentence_initial, options);
-        let answer = probe::in_context(&self.base, answer, token, upos, previous, next);
         self.base
-            .answer_beside(answer, token, sentence_initial, previous, next)
+            .answer_among(answer, token, sentence_initial, upos, words)
     }
 
     /// Canonicalize an already-delimited span and retain provenance.
@@ -230,15 +241,7 @@ impl LayeredLexicon {
     /// See [`Lexicon::lemmatize`]; the neighbours override no user entry.
     #[must_use]
     pub fn lemmatize<'a>(&'a self, tokens: &[&'a str]) -> Vec<Cow<'a, str>> {
-        let row = |index| (index == 0, Options::default());
-        let mut lemmas = self.lemmatize_with(tokens, row);
-        self.base.choose_beside(
-            tokens,
-            |index| index == 0,
-            |index, token| self.lemma_with_info(token, index == 0, Options::default()),
-            |index, answer| put(&mut lemmas, index, answer.lemma),
-        );
-        lemmas
+        self.lemmatize_with(tokens, true, |index| (index == 0, Options::default()))
     }
 
     /// See [`Lexicon::lemmatize_with`].
@@ -246,40 +249,36 @@ impl LayeredLexicon {
     pub(crate) fn lemmatize_with<'a>(
         &'a self,
         tokens: &[&'a str],
+        beside: bool,
         row: impl Fn(usize) -> (bool, Options),
     ) -> Vec<Cow<'a, str>> {
-        if self.base.surface_case() {
-            return tokens
-                .iter()
-                .enumerate()
-                .map(|(index, token)| {
-                    let (sentence_initial, options) = row(index);
-                    self.lemma_with(token, sentence_initial, options)
-                })
-                .collect();
+        self.batch(tokens, beside, row).lemmas()
+    }
+
+    #[inline]
+    fn batch<'t, 'a, R>(
+        &'a self,
+        tokens: &'t [&'a str],
+        beside: bool,
+        row: R,
+    ) -> probe::Batch<'t, 'a, Lexicon, UserDictionary, R> {
+        let (tables, user, surface) = (&self.base, &self.user, self.base.recasing());
+        probe::Batch {
+            tables,
+            user,
+            recent: Some(&self.recent),
+            tokens,
+            beside,
+            surface,
+            row,
         }
-        probe::lemmas(&self.base, &self.user, tokens, row)
     }
 
     /// Lemmatize one sentence with provenance and one probe per token.
     #[must_use]
     pub fn lemmatize_with_info<'a>(&'a self, tokens: &[&'a str]) -> Vec<probe::Answer<'a>> {
-        let mut answers: Vec<_> = tokens
-            .iter()
-            .enumerate()
-            .map(|(index, token)| self.lemma_with_info(token, index == 0, Options::default()))
-            .collect();
-        self.base.choose_beside(
-            tokens,
-            |index| index == 0,
-            |index, token| self.lemma_with_info(token, index == 0, Options::default()),
-            |index, answer| {
-                if let Some(place) = answers.get_mut(index) {
-                    *place = answer;
-                }
-            },
-        );
-        answers
+        let row = |index| (index == 0, Options::default());
+        self.batch(tokens, true, row).answers()
     }
 }
 
@@ -380,28 +379,27 @@ impl RuntimeLexicon {
     pub(crate) fn lemmatize_with<'a>(
         &'a self,
         tokens: &[&'a str],
+        beside: bool,
         row: impl Fn(usize) -> (bool, Options),
     ) -> Vec<Cow<'a, str>> {
         match self {
-            Self::Base(base) => base.lemmatize_with(tokens, row),
-            Self::Layered(layered) => layered.lemmatize_with(tokens, row),
+            Self::Base(base) => base.lemmatize_with(tokens, beside, row),
+            Self::Layered(layered) => layered.lemmatize_with(tokens, beside, row),
         }
     }
 
-    /// Calls `put` with every answer that the neighbours change.
+    /// [`Self::lemmatize_with`] with the stage of every answer.
     #[cfg(feature = "python")]
-    pub(crate) fn choose_beside<'a>(
+    pub(crate) fn answers_with<'a>(
         &'a self,
         tokens: &[&'a str],
+        beside: bool,
         row: impl Fn(usize) -> (bool, Options),
-        put: impl FnMut(usize, probe::Answer<'a>),
-    ) {
-        let ask = |index, token| {
-            let (sentence_initial, options) = row(index);
-            self.lemma_with_info(token, sentence_initial, options)
-        };
-        self.base()
-            .choose_beside(tokens, |index| row(index).0, ask, put);
+    ) -> Vec<probe::Answer<'a>> {
+        match self {
+            Self::Base(base) => base.batch(tokens, beside, row).answers(),
+            Self::Layered(layered) => layered.batch(tokens, beside, row).answers(),
+        }
     }
 
     /// See [`Lexicon::lemma_with_info`].
@@ -429,12 +427,23 @@ impl RuntimeLexicon {
         previous: Option<&str>,
         next: Option<&str>,
     ) -> probe::Answer<'a> {
+        let words = probe::nearest(previous, next);
+        self.lemma_among(token, sentence_initial, options, upos, words)
+    }
+
+    /// See [`Lexicon::lemma_among`].
+    pub(crate) fn lemma_among<'a>(
+        &'a self,
+        token: &'a str,
+        sentence_initial: bool,
+        options: Options,
+        upos: Option<&str>,
+        words: [&str; 4],
+    ) -> probe::Answer<'a> {
         match self {
-            Self::Base(base) => {
-                base.lemma_in_context(token, sentence_initial, options, upos, previous, next)
-            }
+            Self::Base(base) => base.lemma_among(token, sentence_initial, options, upos, words),
             Self::Layered(layered) => {
-                layered.lemma_in_context(token, sentence_initial, options, upos, previous, next)
+                layered.lemma_among(token, sentence_initial, options, upos, words)
             }
         }
     }

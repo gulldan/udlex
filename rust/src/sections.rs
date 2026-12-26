@@ -5,6 +5,12 @@
 
 use crate::lexicon::Bytes;
 
+mod packed;
+
+#[cfg(feature = "train")]
+pub use packed::pack;
+pub use packed::{Packed, Run};
+
 const MAGIC: [u8; 8] = *b"udlexS1\n";
 
 /// Bytes of one slot: the tag, zero when the slot is free, and the value.
@@ -35,7 +41,7 @@ pub fn hash(seed: u64, text: &str) -> u64 {
 
 /// Fewer than eight bytes as a number, the first one lowest. Their count is hard
 /// to foresee, so none of the steps depends on it alone.
-fn short(bytes: &[u8]) -> u64 {
+pub fn short(bytes: &[u8]) -> u64 {
     let shift = |at: usize| at.saturating_mul(8);
     match (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
         (Some(&first), Some(&last)) => {
@@ -53,6 +59,39 @@ fn short(bytes: &[u8]) -> u64 {
 const fn tag(hash: u64) -> u32 {
     // Zero marks a free slot.
     (hash >> 32) as u32 | 1
+}
+
+/// Asks the processor for the bytes at `offset` ahead of their use.
+#[inline]
+pub fn prefetch(bytes: &[u8], offset: usize) {
+    if let Some(byte) = bytes.get(offset) {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: a hint, which reads nothing and never faults.
+        unsafe {
+            std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(
+                std::ptr::from_ref(byte).cast(),
+            );
+        }
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: as above.
+        unsafe {
+            std::arch::asm!(
+                "prfm pldl1keep, [{}]",
+                in(reg) std::ptr::from_ref(byte),
+                options(readonly, nostack, preserves_flags)
+            );
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let _ = byte;
+    }
+}
+
+/// [`prefetch`] for the slot where [`find`] starts to look for a hash.
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub fn prefetch_slot(slots: &[u8], hash: u64) {
+    let last = (slots.len() / SLOT).wrapping_sub(1);
+    prefetch(slots, (hash as usize & last).wrapping_mul(SLOT));
 }
 
 /// Looks a hash up in a table that [`hash_table`] wrote.
@@ -123,10 +162,25 @@ impl<'a> Row<'a> {
         Self::at(section, find(slots, hash)? as usize)
     }
 
+    #[inline]
     pub fn number(&mut self) -> Option<u32> {
         let (field, rest) = self.0.split_first_chunk::<4>()?;
         self.0 = rest;
         Some(u32::from_le_bytes(*field))
+    }
+
+    /// A number with seven bits in each byte, and the eighth in all but the last.
+    pub fn short(&mut self) -> Option<u32> {
+        let mut number = 0;
+        for shift in (0..u32::BITS).step_by(7) {
+            let (&byte, rest) = self.0.split_first()?;
+            self.0 = rest;
+            number |= u32::from(byte & 0x7F) << shift;
+            if byte < 0x80 {
+                return Some(number);
+            }
+        }
+        None
     }
 
     pub fn float(&mut self) -> Option<f32> {
@@ -159,6 +213,18 @@ pub fn put_number(section: &mut Vec<u8>, number: usize) {
     section.extend_from_slice(&offset(number).to_le_bytes());
 }
 
+/// Appends a number, as [`Row::short`] reads it.
+#[cfg(feature = "train")]
+#[allow(clippy::cast_possible_truncation, reason = "only the low bits matter")]
+pub fn put_short(section: &mut Vec<u8>, number: usize) {
+    let mut rest = offset(number);
+    while rest > 0x7F {
+        section.push(rest as u8 | 0x80);
+        rest >>= 7;
+    }
+    section.push(rest as u8);
+}
+
 /// A length or a position as a file stores it. No section comes near 4 GB, and
 /// one that did would read as damaged, not as another row.
 #[cfg(feature = "train")]
@@ -173,6 +239,11 @@ pub struct Sections {
 }
 
 impl Sections {
+    /// How many sections a file says it holds.
+    pub fn count(bytes: &[u8]) -> Option<usize> {
+        Some(Row::at(bytes, MAGIC.len())?.number()? as usize)
+    }
+
     /// Splits a file; `None` unless it holds exactly `count` sections.
     pub fn open(bytes: Bytes, count: usize) -> Option<Self> {
         let mut header = Row::at(&bytes, 0)?;
@@ -192,7 +263,6 @@ impl Sections {
     }
 
     /// The whole file.
-    #[cfg(feature = "train")]
     pub fn file(&self) -> &[u8] {
         &self.bytes
     }
@@ -202,6 +272,11 @@ impl Sections {
             .get(number)
             .and_then(|range| self.bytes.get(range.clone()))
             .unwrap_or_default()
+    }
+
+    /// The table that [`pack`] wrote into a section.
+    pub fn packed(&self, number: usize) -> Option<Packed> {
+        Packed::open(&self.bytes, self.ranges.get(number)?.clone())
     }
 }
 
@@ -273,6 +348,18 @@ mod tests {
         assert_eq!(sections.get(3), b"");
         assert!(open(&file, 2).is_none());
         assert!((0..file.len()).all(|length| open(file.get(..length).unwrap(), 3).is_none()));
+    }
+
+    #[test]
+    fn a_short_number_comes_back() {
+        for number in [0, 1, 0x7F, 0x80, 0x3FFF, 0x4000, 1 << 21, 1 << 28, u32::MAX] {
+            let mut rest = Vec::new();
+            put_short(&mut rest, number as usize);
+            assert_eq!(Row(&rest).short(), Some(number));
+            let (_, cut) = rest.split_last().unwrap();
+            assert_eq!(Row(cut).short(), None);
+        }
+        assert_eq!(Row(&[0x80; 9]).short(), None);
     }
 
     #[test]

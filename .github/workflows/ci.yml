@@ -70,6 +70,14 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -I rust/capi/include rust/capi/tests/smoke.c \
             -L "$lib" -Wl,-rpath,"$lib" -ludlex_capi -o "$probe/smoke"
           "$probe/smoke" "$probe/example-bundle/eng" "$(python -I -c 'import udlex; print(udlex.__version__)')"
+      # The last one, as the package stays installed so.
+      - name: Test the package as Pythons of an unknown layout run it
+        env:
+          MATURIN_PEP517_ARGS: --locked
+          UDLEX_STABLE_ABI_ONLY: '1'
+        run: |
+          python -m pip install --no-deps --editable .
+          python -m pytest -q
 
   windows:
     name: Tests (Windows)
@@ -89,7 +97,7 @@ jobs:
         env:
           MATURIN_PEP517_ARGS: --locked
         run: |
-          python -m pip install maturin==1.16.0 pytest==9.2.0
+          python -m pip install maturin==1.17.0 pytest==9.2.0
           python -m pip install --no-deps --editable .
       - name: Test
         run: |

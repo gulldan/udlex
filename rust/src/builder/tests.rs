@@ -1957,8 +1957,11 @@ fn context_learns_from_train_and_dev() {
         let answer = lexicon.lemma_in_context(token, false, options, None, Some(previous), None);
         assert_eq!((answer.lemma.into_owned(), answer.source), context);
     }
-    assert_eq!(lexicon.lemmatize(&["Из", "стали"]), ["из", "сталь"]);
-    assert_eq!(lexicon.lemmatize(&["Они", "стали"]), ["они", "стать"]);
+    // At first the tables of a small lexicon answer, then its recent words do.
+    for _ in 0..500 {
+        assert_eq!(lexicon.lemmatize(&["Из", "стали"]), ["из", "сталь"]);
+        assert_eq!(lexicon.lemmatize(&["Они", "стали"]), ["они", "стать"]);
+    }
     for (beside, source) in [(true, Source::Context), (false, Source::Exact)] {
         let sentence = lexicon.lemmatize_in_context(&["Из", "стали"], None, beside);
         assert_eq!(sentence.get(1).map(|answer| answer.source), Some(source));
@@ -1994,7 +1997,9 @@ fn corpus_with_lessons(folder: &Path) -> (PathBuf, PathBuf) {
         "нос",
         "лес",
     ] {
-        train.push(row(&[&format!("{stem}ами")], &[stem]));
+        for ending in ["ами", "ом", "у", "е", "ов", "ах"] {
+            train.push(row(&[&format!("{stem}{ending}")], &[stem]));
+        }
     }
     let dev = [
         row(&["хвостами"], &["хвост"]),
@@ -2073,6 +2078,40 @@ fn models_ship_and_survive_compiling() {
     assert_eq!(answers(&lexicon), expected);
 }
 
+/// As for the tables in `the_format_number_stands_for_the_files_of_a_large_dictionary`:
+/// how each model file begins and how many sections it has.
+#[test]
+fn the_format_number_stands_for_the_models_too() {
+    use crate::lexicon::{Lexicon, MODEL_FILES};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (train, _) = corpus_with_lessons(temporary.path());
+    let corpus = std::fs::read_to_string(&train).unwrap();
+    let tagged = corpus.lines().map(|line| {
+        let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+        row["upos"] = vec!["NOUN"; row["tokens"].as_array().unwrap().len()].into();
+        format!("{row}\n")
+    });
+    std::fs::write(&train, tagged.collect::<String>()).unwrap();
+    let destination = build_with_lessons(temporary.path(), None, &train, None);
+    let lexicon = Lexicon::open(&destination).unwrap();
+    let generation = lexicon.meta().generation.as_deref().unwrap();
+    let directory = destination.join(".generations").join(generation);
+    assert!(lexicon.meta().models.keys().eq(MODEL_FILES));
+    let models = MODEL_FILES.map(|name| {
+        let file = std::fs::read(directory.join(name)).unwrap();
+        let kind = String::from_utf8_lossy(file.get(..7).unwrap()).into_owned();
+        format!("{name} {kind} {}", file.get(8).unwrap())
+    });
+    let expected = [
+        "guesser.bin udlexS1 7",
+        "neighbours.bin udlexS1 4",
+        "usual_tags.bin udlexS1 3",
+    ];
+    assert_eq!(models, expected);
+    assert_eq!(crate::FORMAT_VERSION, 6);
+}
+
 #[test]
 fn a_damaged_model_is_refused() {
     use crate::lexicon::{Lexicon, NEIGHBOURS_FILE};
@@ -2095,18 +2134,27 @@ fn a_damaged_model_is_refused() {
 }
 
 #[test]
-fn a_model_that_dev_does_not_need_stays_out() {
-    use crate::lexicon::Lexicon;
+fn a_model_ships_unless_dev_speaks_against_it() {
+    use crate::lexicon::{GUESSER_FILE, Lexicon, NEIGHBOURS_FILE};
 
     let temporary = tempfile::tempdir().unwrap();
     let (train, dev) = corpus_with_lessons(temporary.path());
-    // Nothing here is unknown or ambiguous.
-    let row = serde_json::json!({"tokens": ["котами", "они"], "lemmas": ["кот", "они"]});
-    std::fs::write(&dev, format!("{row}\n")).unwrap();
-    let destination = build_with_lessons(temporary.path(), Some(&dev), &train, None);
-    let lexicon = Lexicon::open(&destination).unwrap();
-    assert!(lexicon.meta().models.is_empty());
-    assert_eq!(lexicon.lemmatize(&["из", "стали"]), ["из", "стать"]);
+    let row = |tokens: [&str; 2], lemmas: [&str; 2]| {
+        let row = serde_json::json!({"tokens": tokens, "lemmas": lemmas});
+        format!("{row}\n")
+    };
+    let nothing = row(["котами", "они"], ["кот", "они"]);
+    let against = row(["из", "стали"], ["из", "стать"]).repeat(7);
+    for (text, kept) in [
+        (nothing, vec![GUESSER_FILE, NEIGHBOURS_FILE]),
+        (against, vec![GUESSER_FILE]),
+    ] {
+        std::fs::write(&dev, text).unwrap();
+        let destination = build_with_lessons(temporary.path(), Some(&dev), &train, None);
+        let lexicon = Lexicon::open(&destination).unwrap();
+        let models: Vec<_> = lexicon.meta().models.keys().cloned().collect();
+        assert_eq!(models, kept);
+    }
 }
 
 #[test]
@@ -2116,7 +2164,9 @@ fn compounds_are_divided_and_endless_words_are_not_searched() {
     let temporary = tempfile::tempdir().unwrap();
     let train = temporary.path().join("train.jsonl");
     let (fronts, backs) = (
-        ["kassi", "koera", "linnu", "hiire", "karu"],
+        [
+            "kassi", "koera", "linnu", "hiire", "karu", "metsa", "piima", "vee", "kooli", "maa",
+        ],
         ["maja", "tuba", "toit", "kool", "aed"],
     );
     let mut rows = Vec::new();

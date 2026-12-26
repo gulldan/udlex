@@ -51,7 +51,7 @@ pub(super) fn lemma<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
     options: Options,
     user_empty: bool,
 ) -> Answer<'a> {
-    let tables = View::<T, 3>::of(tables);
+    let tables = View::of(tables);
     let casing = tables.casing();
     let (user_exact, exact) = raw_probes(user, options, user_empty);
     nearest(&nfc(token), casing, options, |word, options| {
@@ -74,7 +74,15 @@ pub(super) fn lemma<'a, T: Tables + ?Sized, U: UserTables + ?Sized>(
             user_exact_already_missed: user_exact && unchanged,
             respelled: false,
         };
-        continue_with(tables, token, sentence_initial, options, &prepared, user)
+        continue_with(
+            tables,
+            token,
+            sentence_initial,
+            options,
+            &prepared,
+            user,
+            None,
+        )
     })
 }
 

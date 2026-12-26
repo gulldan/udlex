@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use super::generation::write_file;
 use super::runtime::{open_encoded, read_to_string};
 use super::table::{
-    Bytes, da_search, decode_varint, has_footer, index_matches, lookup_inline, measure,
+    BLOCK, Bytes, InlineTable, Table, da_search, decode_varint, footer, index_matches, measure,
 };
 use super::*;
 use crate::probe::Options;
@@ -263,16 +263,15 @@ fn inline_lookup_rejects_overflow_noncanonical_and_ambiguous_payloads() {
         for key in keys {
             builder.insert(*key, 0).unwrap();
         }
-        let bytes = builder.into_inner().unwrap();
-        fst::raw::Fst::new(Bytes::Static(Vec::leak(bytes))).unwrap()
+        InlineTable::open(Bytes::Owned(builder.into_inner().unwrap())).unwrap()
     };
 
     let ambiguous = build(&[b"cat\0\x03", b"cat\0\x03x"]);
-    assert_eq!(lookup_inline(&ambiguous, "cat"), None);
+    assert_eq!(ambiguous.get("cat"), None);
 
     let valid = build(&[b"cats\0\x01"]);
-    assert_eq!(lookup_inline(&valid, "cats"), Some("cat".to_owned()));
-    assert_eq!(lookup_inline(&valid, "cats\0"), None);
+    assert_eq!(valid.get("cats"), Some("cat".to_owned()));
+    assert_eq!(valid.get("cats\0"), None);
 }
 
 /// An empty key cannot be stored, and asking for one is still safe.
@@ -360,7 +359,11 @@ fn sentence_batch_matches_scalar_probes_and_surface_casing() {
             if surface { "surface" } else { "keep" }.into(),
         );
         write_file(&metadata, &render_meta(&meta)).unwrap();
-        let lexicon = Lexicon::open(&root).unwrap();
+        let mut lexicon = Lexicon::open(&root).unwrap();
+        // The words that it keeps from now on have the other case.
+        lexicon.set_surface_case(!surface);
+        let _ = lexicon.lemmatize(&tokens);
+        lexicon.set_surface_case(surface);
         let scalar: Vec<_> = tokens
             .iter()
             .enumerate()
@@ -2275,6 +2278,28 @@ fn a_phrase_source_row_must_be_a_unique_non_empty_key_and_pattern() {
     assert!(crate::train::write_phrase_source(&tabbed, &destination).is_err());
 }
 
+#[test]
+fn rules_that_do_the_same_share_a_value() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_rules");
+    let writer = stage(&root, &crate::train::build(&[], Vec::new()), &[], 1);
+    let rule = |cut: u64, add: u64| cut << 56 | 1 << 48 | add;
+    let (y, nothing) = (rule(3, 0), rule(1, 1));
+    let rules = format!("0ies\t{y}\n0ks\t{nothing}\n0oys\t{y}\n0ts\t{nothing}\n");
+    for (name, rows) in [("strings.txt", "y\n\n"), ("rules.tsv", &rules)] {
+        write_file(&writer.directory().join(name), rows.as_bytes()).unwrap();
+    }
+    writer.compile_and_publish().unwrap();
+    let lexicon = Lexicon::open(&root).unwrap();
+    let values = lexicon.meta().files.get("rules.values").unwrap();
+    assert_eq!(values.size, 16);
+    let words = ["flies", "books", "floys", "cats", "cat"];
+    assert_eq!(
+        lexicon.lemmatize(&words),
+        ["fly", "book", "fly", "cat", "cat"]
+    );
+}
+
 /// The files as releases 1.0.0 and 1.0.1 write them. A change that alters them
 /// has to show that published dictionaries still open and that the released
 /// readers open the new ones.
@@ -2315,9 +2340,9 @@ fn a_dictionary_keeps_the_bytes_of_released_versions() {
     );
 }
 
-/// A readable generation of an older format is migrated by `compile`: only the
-/// hot tables are rebuilt, every other file is carried over byte for byte, and
-/// the answers do not change.
+/// A generation of format 4 is migrated by `compile`: only the hot tables are
+/// rebuilt, every other file is carried over byte for byte, and the answers do not
+/// change.
 #[test]
 fn an_older_compiled_generation_migrates_without_touching_its_other_tables() {
     let dir = tempfile::tempdir().unwrap();
@@ -2334,7 +2359,7 @@ fn an_older_compiled_generation_migrates_without_touching_its_other_tables() {
     let current = resolve_generation(&root).unwrap();
 
     // The same compiled files under a different generation name, declaring
-    // the previous format: what a bundle written by the previous core is.
+    // the format 4 that the versions before 1.0 wrote.
     let legacy_root = dir.path().join("legacy").join("zxx_fixture");
     let legacy_id = format!("g{}", "f".repeat(64));
     let legacy_dir = legacy_root.join(GENERATIONS).join(&legacy_id);
@@ -2347,13 +2372,13 @@ fn an_older_compiled_generation_migrates_without_touching_its_other_tables() {
     let mut meta: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
     let object = meta.as_object_mut().unwrap();
-    object.insert("format_version".to_owned(), (FORMAT_VERSION - 1).into());
+    object.insert("format_version".to_owned(), 4.into());
     object.insert("generation".to_owned(), legacy_id.clone().into());
     write_file(&meta_path, &render_meta(&meta)).unwrap();
     write_file(&legacy_root.join(CURRENT), legacy_id.as_bytes()).unwrap();
 
     let before = Lexicon::open(&legacy_root).unwrap();
-    assert_eq!(before.meta().format_version, FORMAT_VERSION - 1);
+    assert_eq!(before.meta().format_version, 4);
     let compiled = compile(&legacy_root).unwrap();
     assert!(compiled.from_sources);
     assert!(compiled.tables >= 1);
@@ -2391,9 +2416,7 @@ fn an_older_compiled_generation_migrates_without_touching_its_other_tables() {
 /// Gives a changed automaton the checksum of its bytes, as whoever writes a
 /// file can; `None` if its footer is refused.
 fn resealed(mut raw: Vec<u8>) -> Option<Vec<u8>> {
-    if !has_footer(&raw) {
-        return None;
-    }
+    footer(&raw)?;
     let checked = fst::raw::Fst::new(raw.clone()).ok()?.verify();
     if let Err(fst::Error::Fst(fst::raw::Error::ChecksumMismatch { got, .. })) = checked {
         raw.truncate(raw.len() - 4);
@@ -2474,13 +2497,11 @@ fn an_automaton_with_an_uncounted_key_is_refused() {
     let mut raw = builder.into_inner().unwrap();
     let count_at = raw.len() - 20;
     *raw.get_mut(count_at).unwrap() = 1;
-    let raw = resealed(raw).unwrap();
-    for codec in [Codec::Inline, Codec::Map] {
-        let error = open_encoded(Path::new("hidden"), codec, Bytes::Owned(raw.clone()))
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("has 2 keys and declares 1"));
-    }
+    let raw = Bytes::Owned(resealed(raw).unwrap());
+    let error = open_encoded(Path::new("hidden"), Codec::Map, raw)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("has 2 keys and declares 1"));
 }
 
 /// The CRC and the manifest digest are computed by whoever wrote the file, so
@@ -2507,8 +2528,17 @@ fn a_damaged_automaton_with_a_valid_checksum_is_an_error_not_a_panic() {
             for codec in [Codec::Inline, Codec::Map] {
                 match open_encoded(Path::new("damaged"), codec, Bytes::Owned(raw.clone())) {
                     Ok(table) => {
-                        for key in ["", "c", "cat", "dog", "dox", "doxy"].iter().chain(&keys) {
+                        let forms = ["", "c", "cat", "dog", "dox", "doxy"];
+                        for key in forms.iter().chain(&keys) {
                             let _ = table.get(key);
+                        }
+                        if let Table::Inline(table) = table {
+                            let alone = forms.map(|form| table.get(form));
+                            let mut together = forms.map(|_| None);
+                            table.get_block::<BLOCK>(&forms, |form, lemma| {
+                                *together.get_mut(form).unwrap() = Some(lemma);
+                            });
+                            assert_eq!(together, alone);
                         }
                     }
                     Err(error) => {
@@ -2520,4 +2550,59 @@ fn a_damaged_automaton_with_a_valid_checksum_is_an_error_not_a_panic() {
         }
     }
     assert!(refused > 0);
+}
+
+/// The files of a generation as they are compiled into a program.
+fn embedded(directory: &Path, external: Vec<u8>) -> Embedded {
+    let read = |name: &str| -> Option<&'static [u8]> {
+        let bytes = std::fs::read(directory.join(name)).ok()?;
+        Some(Vec::leak(bytes))
+    };
+    let text = |name: &str| std::str::from_utf8(read(name).unwrap()).unwrap();
+    Embedded {
+        exact: read("exact.hybrid"),
+        lower: read("lower.hybrid"),
+        external: Some(Vec::leak(external)),
+        entities: None,
+        phrases: read("phrases.inline"),
+        rules: read("rules.da"),
+        rule_values: read("rules.values"),
+        strings: text("strings.txt"),
+        meta: text("meta.json"),
+    }
+}
+
+#[test]
+fn an_embedded_dictionary_answers_as_its_files_and_is_refused_if_a_bit_is_wrong() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_embedded");
+    let external = [("geese", "goose"), ("mice", "mouse")].map(|(form, lemma)| pair(form, lemma));
+    let mut tables = crate::train::build(&[pair("cats", "cat")], Vec::new());
+    tables.external = external.map(|pair| (pair.form, pair.lemma)).into();
+    let writer = stage(&root, &tables, &[], 1);
+    let meta = writer.directory().join("meta.json");
+    let mut told: serde_json::Value =
+        serde_json::from_str(&read_to_string(&meta).unwrap()).unwrap();
+    // A table that no token asks is an automaton, however small.
+    let traffic = serde_json::json!({"external": 0.0});
+    told.as_object_mut()
+        .unwrap()
+        .insert("traffic".to_owned(), traffic);
+    write_file(&meta, &render_meta(&told)).unwrap();
+    writer.compile_and_publish().unwrap();
+    let directory = resolve_generation(&root).unwrap().directory;
+    let external = std::fs::read(directory.join("external.inline")).unwrap();
+    let open = |external| Lexicon::embedded(embedded(&directory, external));
+
+    let lexicon = open(external.clone()).unwrap();
+    let opened = Lexicon::open(&root).unwrap();
+    for word in ["cats", "geese", "mice", "Mice", "dogs"] {
+        assert_eq!(lexicon.lemma(word, false), opened.lemma(word, false));
+    }
+    assert_eq!(lexicon.lemma("mice", false), "mouse");
+    for bit in 0..8 * external.len() {
+        let mut damaged = external.clone();
+        *damaged.get_mut(bit / 8).unwrap() ^= 1 << (bit % 8);
+        assert!(open(damaged).is_err(), "bit {bit}");
+    }
 }

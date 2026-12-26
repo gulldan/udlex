@@ -54,9 +54,9 @@ Shared arguments:
 - `protected` and `entities` (per-token masks for `lemmatize`; `protected`
   and `entity` flags for `lemma`): return a token unchanged, or look it up only
   in the entity table.
-- `context`: the previous and the next word choose between the lemmas of an
-  ambiguous form where the dictionary has learned it, as the packages from 1.1.0
-  on have. `context=False` gives every token the lemma it has by itself, as
+- `context`: the words beside it, two on each side at most, choose between the
+  lemmas of an ambiguous form where the dictionary has learned it, as the packages
+  from 1.1.0 on have. `context=False` gives every token the lemma it has by itself, as
   `lemma` does.
 - `upos` on `lemmatize`: a part of speech per token, which then chooses first.
 
@@ -114,6 +114,25 @@ without the dictionary table, `corpus` without both, `identity` without any),
 released packages, whose scores are in [languages.md](languages.md)),
 `generation` and `format_version`, and, with a user dictionary,
 `has_user_dictionary` and `user_entries`.
+
+### Threads and memory
+
+Threads may share one loaded `Lexicon`. They do not wait for each other in it, only for
+the GIL where Python has one. The files of a dictionary are in memory once for all
+processes that use it.
+
+A lexicon also remembers the words that it has answered last, 32,768 at most, so that a
+word that returns costs a look or two; no answer depends on it. That takes some 30 kB
+after a short text and grows to about 2 MB after a long one. A thread that asks while
+another one does gets such a memory of its own, up to 32 in all: eight busy threads can
+take 17 MB. The Python package also keeps the strings of up to 16,384 lemmas. All of
+this goes with the lexicon.
+
+In CPython 3.11 to 3.15 with a GIL on 64-bit machines, the Python package reads the
+items of a `list` and the letters of a `str` where they lie in memory, after a check
+that this version lays them out as expected. In every other Python it asks the stable
+ABI for them, which gives the same answers, takes longer and leaves a copy in UTF-8 in
+every token that is not ASCII.
 
 ### Building
 

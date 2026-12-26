@@ -237,14 +237,14 @@ def _install(args: argparse.Namespace) -> int:
 
 def _batches(
     args: argparse.Namespace,
-) -> Iterator[tuple[str, list[str], str | None]]:
+) -> Iterator[tuple[list[str], list[str], list[str] | None]]:
     """Yield tokens from arguments or standard input, many at a time.
 
-    With them come the word before and the word after; the latter is ``None``
-    when it is not waited for.
+    With them come up to two words before and two after, as many as the neighbours
+    are asked about; the latter are ``None`` when they are not waited for.
     """
     if args.words:
-        yield "", args.words, ""
+        yield [], args.words, []
         return
     # An answer that is seen at once must not wait for the words after it.
     out = sys.stdout
@@ -252,17 +252,17 @@ def _batches(
         out.line_buffering or out.write_through
     )
     lines = (line.strip() for line in sys.stdin)
-    before = ""
+    before: list[str] = []
     if not buffered:
         for word in lines:
             yield before, [word], None
-            before = word
+            before = [word]
         return
     words = list(itertools.islice(lines, 256))
     while words:
         following = list(itertools.islice(lines, 256))
-        yield before, words, following[0] if following else ""
-        before, words = words[-1], following
+        yield before, words, following[:2]
+        before, words = words[-2:], following
 
 
 def _lemma(args: argparse.Namespace) -> int:
@@ -283,7 +283,7 @@ def _lemma(args: argparse.Namespace) -> int:
         )
     quote = json.JSONEncoder(ensure_ascii=False).encode
     for before, words, after in _batches(args):
-        tokens = [before, *words, after or ""]
+        tokens = [*before, *words, *(after or ())]
         answers = lexicon.lemmatize(
             tokens,
             # A blank line ends a sentence.
@@ -295,7 +295,7 @@ def _lemma(args: argparse.Namespace) -> int:
             entities=[args.entity] * len(tokens),
             info=args.json or args.with_info,
             context=None if after is not None else False,
-        )[1:-1]
+        )[len(before) :][: len(words)]
         if args.json:
             answers = [
                 f'{{"lemma": {quote(info.lemma)}, "source": "{info.source.value}",'

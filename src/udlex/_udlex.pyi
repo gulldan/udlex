@@ -522,7 +522,7 @@ class Lexicon:
                 skips its token). An exact answer of an ambiguous form gives
                 way to the lemma the lexicon learned for that tag, with
                 ``Source.CONTEXT``.
-            context: Whether the previous and the next word choose between the
+            context: Whether the two words on each side choose between the
                 lemmas of an ambiguous form, with ``Source.CONTEXT``. By default
                 they do where the lexicon has learned it, as the packages from
                 1.1.0 on have; ``False`` gives every token the lemma it has by
@@ -1055,10 +1055,10 @@ def build_lexicon(
         lemma_adapter: Whether to respell external lemmas like the train split.
         context_keys: Whether to learn how the tags of ``upos=`` and the
             neighbouring words choose between the lemmas of an ambiguous form.
-        guesser: Whether to learn a guesser for unknown words, which weighs the
-            suffix rules, the dictionaries and the letters of the word. It and
-            the choice by neighbours ship unless ``dev`` shows them to be of no
-            use.
+        guesser: Whether to learn a guesser for unknown words, which writes
+            lemmas letter by letter and then asks the dictionaries which of the
+            likely ones they know. It and the choice by neighbours ship unless
+            ``dev`` shows that they do harm.
 
     Returns:
         What was produced. A language without usable common-word training data

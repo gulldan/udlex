@@ -8,7 +8,7 @@ uv add udlex
 
 Python 3.11 or newer. Wheels exist for Linux with glibc 2.28 or later (x86_64,
 aarch64), macOS (arm64, x86_64) and Windows (x86_64). Elsewhere, for example on
-older Linux and Alpine, uv builds the package from source, which needs Rust 1.89
+older Linux and Alpine, uv builds the package from source, which needs Rust 1.101
 or newer.
 
 ## 2. Install a dictionary

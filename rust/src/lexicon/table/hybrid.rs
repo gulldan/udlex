@@ -24,6 +24,7 @@ use std::io::Read;
 use std::ops::Range;
 
 use super::Bytes;
+use crate::sections::prefetch;
 use crate::secure_fs::pass;
 
 #[cfg(kani)]
@@ -35,6 +36,8 @@ const MAGIC: &[u8; 8] = b"UDLXHYB1";
 const HEADER: usize = 128;
 const ALIGN: usize = 16;
 const ENTRY_HEAD: usize = 4;
+/// How many keys [`HybridTable::get_block`] looks up together.
+pub const BLOCK: usize = 32;
 const K1: u64 = 0x9E37_79B9_7F4A_7C15;
 const K2: u64 = 0xD6E8_FEB8_6659_FD93;
 
@@ -375,6 +378,10 @@ impl HybridTable {
         })
     }
 
+    pub(in crate::lexicon) const fn bytes(&self) -> &Bytes {
+        &self.bytes
+    }
+
     /// Checks `bytes`, their entries as `content` brings them.
     fn validate(bytes: &[u8], content: &mut dyn Read) -> Result<(Layout, usize), String> {
         // Reading goes first: a failing disk is an error there and a signal
@@ -411,12 +418,16 @@ impl HybridTable {
         self.bytes.get(self.layout.da.clone()).unwrap_or(&[])
     }
 
+    pub(in crate::lexicon) fn file_len(&self) -> usize {
+        self.bytes.len()
+    }
+
     pub(in crate::lexicon) const fn len(&self) -> usize {
         self.short_entries.saturating_add(self.layout.n_long)
     }
 
     /// Looks one form up; the key's length decides which side answers.
-    // Every index below is `reduce` output, below a count whose section
+    // Every index is `reduce` output, below a count whose section
     // `parse_layout` proved to lie inside the file, so the offsets cannot
     // overflow and the unchecked reads stay inside the mapping.
     // Always inline: returned from a call, `Hit` travels through memory.
@@ -437,36 +448,70 @@ impl HybridTable {
         if layout.n_long == 0 {
             return None;
         }
-        let bytes: &[u8] = &self.bytes;
         let h = key_hash(key, layout.seed);
-        let bucket = reduce(h, layout.n_buckets);
-        // SAFETY: `bucket < n_buckets` and the slot it yields is below
-        // `n_slots`; both sections were measured against the file length.
-        let (at, end) = unsafe {
-            let pilot = u16::from_le_bytes(
-                bytes
-                    .as_ptr()
-                    .add(layout.pilots_at + bucket * 2)
-                    .cast::<[u8; 2]>()
-                    .read_unaligned(),
-            );
-            let slot = slot_of(h, pilot, layout.n_slots);
-            let pair = bytes
+        self.held(self.bounds(self.offset_at(h, self.pilot_at(h))), key)
+    }
+
+    /// Where the pilot of a hash lies in the file.
+    #[expect(clippy::inline_always, reason = "part of the inlined hybrid read")]
+    #[inline(always)]
+    #[allow(clippy::arithmetic_side_effects)]
+    const fn pilot_at(&self, h: u64) -> usize {
+        self.layout.pilots_at + reduce(h, self.layout.n_buckets) * 2
+    }
+
+    /// Where the slot of a hash keeps the bounds of its entry, given the place
+    /// of the hash's pilot.
+    #[expect(clippy::inline_always, reason = "part of the inlined hybrid read")]
+    #[inline(always)]
+    #[allow(clippy::arithmetic_side_effects)]
+    fn offset_at(&self, h: u64, pilot_at: usize) -> usize {
+        // SAFETY: `pilot_at` lies below `n_buckets` pilots, a section that was
+        // measured against the file length.
+        let pilot = u16::from_le_bytes(unsafe {
+            self.bytes
                 .as_ptr()
-                .add(layout.offsets_at + slot * 4)
+                .add(pilot_at)
+                .cast::<[u8; 2]>()
+                .read_unaligned()
+        });
+        self.layout.offsets_at + slot_of(h, pilot, self.layout.n_slots) * 4
+    }
+
+    /// The bounds of an entry inside the blob; equal for an empty slot.
+    #[expect(clippy::inline_always, reason = "part of the inlined hybrid read")]
+    #[inline(always)]
+    fn bounds(&self, offset_at: usize) -> (usize, usize) {
+        // SAFETY: the slot is below `n_slots`, and the section holds one offset
+        // more than there are slots.
+        let pair = unsafe {
+            self.bytes
+                .as_ptr()
+                .add(offset_at)
                 .cast::<[u8; 8]>()
-                .read_unaligned();
-            (
-                u32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]) as usize,
-                u32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]) as usize,
-            )
+                .read_unaligned()
         };
+        (
+            u32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]) as usize,
+            u32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]) as usize,
+        )
+    }
+
+    /// The lemma of the entry within `bounds` when it is that of `key`.
+    #[inline(always)]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        clippy::inline_always
+    )]
+    fn held(&self, (at, end): (usize, usize), key: &[u8]) -> Option<Hit<'_>> {
         if at == end {
             return None;
         }
+        let blob = self.layout.blob.start;
         // SAFETY: `validate_entries` proved this range is one well-formed
         // entry inside the blob: four bytes of lengths, the form, the lemma.
-        let entry = unsafe { bytes.get_unchecked(layout.blob.start + at..layout.blob.start + end) };
+        let entry = unsafe { self.bytes.get_unchecked(blob + at..blob + end) };
         let flen = usize::from(u16::from_le_bytes([entry[0], entry[1]]));
         if flen != key.len() {
             return None;
@@ -477,6 +522,56 @@ impl HybridTable {
         }
         let lemma = unsafe { entry.get_unchecked(ENTRY_HEAD + flen..) };
         Some(Hit::Text(unsafe { std::str::from_utf8_unchecked(lemma) }))
+    }
+
+    /// Looks up to `N` keys up. The short ones take each step together, and so do
+    /// the long ones: the processor waits for the memory of all of them at once.
+    #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+    pub(in crate::lexicon) fn get_block<'a, const N: usize>(
+        &'a self,
+        keys: &[&str],
+        mut hit: impl FnMut(usize, Hit<'a>),
+    ) {
+        let layout = &self.layout;
+        // The numbers of the short keys. Of the long ones also the hash and the place
+        // that the next step reads.
+        let (mut few, mut fews) = ([0; N], 0);
+        let (mut long, mut longs) = ([(0, 0_u64, 0); N], 0);
+        for (index, key) in keys.iter().enumerate().take(N) {
+            // Which side a key is on cannot be foreseen: no branch.
+            (few[fews], long[longs].0) = (index, index);
+            fews += usize::from(key.len() <= SPLIT_BYTES);
+            longs += usize::from(key.len() > SPLIT_BYTES);
+        }
+        if layout.n_long == 0 {
+            longs = 0;
+        }
+        for (index, h, at) in &mut long[..longs] {
+            *h = key_hash(keys[*index].as_bytes(), layout.seed);
+            *at = self.pilot_at(*h);
+            prefetch(&self.bytes, *at);
+        }
+        if !layout.da.is_empty() {
+            let few = few[..fews]
+                .iter()
+                .map(|&index| (index, keys[index].as_bytes()));
+            super::da_search_block::<N>(self.units(), few, |index, id| hit(index, Hit::Id(id)));
+        }
+        for (_, h, at) in &mut long[..longs] {
+            *at = self.offset_at(*h, *at);
+            prefetch(&self.bytes, *at);
+        }
+        let mut entries = [(0, 0); N];
+        for (entry, (_, _, at)) in entries.iter_mut().zip(&long[..longs]) {
+            *entry = self.bounds(*at);
+            prefetch(&self.bytes, layout.blob.start + entry.0);
+            prefetch(&self.bytes, layout.blob.start + entry.1);
+        }
+        for (&entry, &(index, ..)) in entries.iter().zip(&long[..longs]) {
+            if let Some(found) = self.held(entry, keys[index].as_bytes()) {
+                hit(index, found);
+            }
+        }
     }
 }
 
@@ -643,6 +738,42 @@ mod tests {
         let rows = rows(keys);
         let bytes = build_hybrid(&rows, |id| Some(format!("lemma{id}"))).unwrap();
         (HybridTable::open(Bytes::Owned(bytes)).unwrap(), rows)
+    }
+
+    #[test]
+    fn a_block_of_keys_answers_as_each_key_does() {
+        let (table, rows) = table(&["the", "cat", "котами", "кошками", "a", "verylongword"]);
+        let missing = [
+            "",
+            "th",
+            "thee",
+            "a\0",
+            "\0a",
+            "a\0a",
+            "ко\0ами",
+            "котами\0",
+            "кошкам",
+            "verylongwore",
+            "котами и кошками",
+        ];
+        let forms = rows.iter().map(|(form, _)| form.as_str());
+        let keys: Vec<&str> = forms.chain(missing).cycle().take(BLOCK).collect();
+        for keys in [&keys[..], &keys[3..9], &[]] {
+            let told = |hit| match hit {
+                Hit::Id(id) => id.to_string(),
+                Hit::Text(text) => text.to_owned(),
+            };
+            let mut found = vec![None; keys.len()];
+            let hit = |index: usize, hit| found[index] = Some(told(hit));
+            if keys.len() == 6 {
+                table.get_block::<6>(keys, hit);
+            } else {
+                table.get_block::<BLOCK>(keys, hit);
+            }
+            for (key, found) in keys.iter().zip(found) {
+                assert_eq!(found, table.get(key.as_bytes()).map(told), "{key:?}");
+            }
+        }
     }
 
     #[test]

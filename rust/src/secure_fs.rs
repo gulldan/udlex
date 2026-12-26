@@ -316,6 +316,14 @@ pub fn sync(file: &File) -> std::io::Result<()> {
 /// Flushes the names in a directory where that is possible: off Unix std cannot
 /// open one as a `File`, and shared folders of virtual machines answer `EINVAL`.
 #[cfg(any(feature = "train", feature = "user-dictionary-write"))]
+#[cfg_attr(
+    not(unix),
+    allow(
+        clippy::missing_const_for_fn,
+        clippy::unnecessary_wraps,
+        reason = "only Unix has work here"
+    )
+)]
 pub fn sync_directory(directory: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     match File::open(directory).and_then(|file| sync(&file)) {
