@@ -168,6 +168,33 @@ An empty variable counts as unset.
 Put options before the language or after the tokens, not between tokens. Input
 and output are UTF-8 in every locale; `PYTHONIOENCODING` overrides that.
 
+## Rust
+
+For a stream of tokenised sentences use `Lexicon::lemmatize_many` or
+`LayeredLexicon::lemmatize_many`. Each input sentence is an iterator of
+borrowed words. The result yields one vector of lemmas per sentence, in
+order, including an empty vector for an empty sentence.
+
+```rust
+let rows = [["Из", "стали"], ["Они", "стали"]];
+for lemmas in lexicon.lemmatize_many(rows) {
+    println!("{}", lemmas.join(" "));
+}
+```
+
+The iterator looks ahead to group about 512 tokens. It finishes the last
+sentence in each group even when that sentence alone exceeds 512 tokens.
+Neighbours stop at each sentence boundary. If a caller needs an immediate
+answer, pass one sentence to `lexicon.lemmatize(&tokens)`.
+
+The [sentences example](../rust/examples/sentences.rs) reads one sentence per
+line, with tokens separated by tabs. It writes the lemmas in the same layout
+and holds at most 1,024 lines of input at once.
+
+```sh
+cargo run --release --manifest-path rust/Cargo.toml --example sentences -- bundle/rus < sentences.tsv
+```
+
 ## C API
 
 The C library reads the same dictionaries without Python. The

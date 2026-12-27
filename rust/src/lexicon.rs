@@ -193,6 +193,7 @@ pub mod codec;
 mod layered;
 mod metadata;
 pub mod runtime;
+mod sentences;
 pub mod table;
 
 #[cfg(feature = "train")]

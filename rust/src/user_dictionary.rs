@@ -2068,6 +2068,11 @@ mod tests {
             layered.lemmatize(&["DASHBOARDS", "guard", "cats"]),
             ["manual-lower", "guard", "cat"]
         );
+        let rows = [["DASHBOARDS", "guard"], ["cats", "DASHBOARDS"]];
+        assert_eq!(
+            layered.lemmatize_many(rows).collect::<Vec<_>>(),
+            rows.map(|row| layered.lemmatize(&row))
+        );
         let batch = layered.lemmatize_with_info(&["DASHBOARDS", "guard", "cats"]);
         assert_eq!(
             batch.iter().map(|answer| answer.source).collect::<Vec<_>>(),

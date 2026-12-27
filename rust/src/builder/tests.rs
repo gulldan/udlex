@@ -1962,6 +1962,18 @@ fn context_learns_from_train_and_dev() {
         assert_eq!(lexicon.lemmatize(&["Из", "стали"]), ["из", "сталь"]);
         assert_eq!(lexicon.lemmatize(&["Они", "стали"]), ["они", "стать"]);
     }
+    let rows = [
+        vec!["Из", "стали"],
+        vec!["Они", "стали"],
+        vec!["Они", "Из"],
+        vec!["стали", "ждать"],
+        vec!["Из"],
+        vec!["стали"],
+        vec![],
+        vec!["Из", "ста\u{301}ли"],
+    ];
+    let expected: Vec<_> = rows.iter().map(|row| lexicon.lemmatize(row)).collect();
+    assert_eq!(lexicon.lemmatize_many(rows).collect::<Vec<_>>(), expected);
     for (beside, source) in [(true, Source::Context), (false, Source::Exact)] {
         let sentence = lexicon.lemmatize_in_context(&["Из", "стали"], None, beside);
         assert_eq!(sentence.get(1).map(|answer| answer.source), Some(source));
