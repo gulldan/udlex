@@ -331,6 +331,44 @@ fn empty_sentence_batch_preserves_borrowed_surfaces() {
 }
 
 #[test]
+fn many_sentences_preserve_boundaries_and_read_ahead_by_whole_sentences() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("xx_sentences");
+    publish_sources(&root, &[pair("cats", "cat"), pair("dogs", "dog")]);
+    compile(&root).unwrap();
+    let lexicon = Lexicon::open(&root).unwrap();
+    let rows = [
+        vec![],
+        vec!["cats"; 510],
+        vec!["dogs", "cats", "dogs"],
+        vec!["cats"],
+        vec![],
+        vec!["dogs"; 513],
+        vec!["", "cats", "dogs", "§§§"],
+        vec![],
+    ];
+    let seen = std::cell::Cell::new(0);
+    let input = rows.iter().map(|row| {
+        seen.set(seen.get() + 1);
+        row.iter().copied()
+    });
+    let mut answers = lexicon.lemmatize_many(input);
+    assert_eq!(seen.get(), 0);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(answers.next(), Some(lexicon.lemmatize(row)));
+        if index < 3 {
+            assert_eq!(seen.get(), 3);
+        }
+    }
+    assert_eq!(answers.next(), None);
+    assert_eq!(answers.next(), None);
+    let empty = std::iter::empty::<[&str; 0]>();
+    assert_eq!(lexicon.lemmatize_many(empty).next(), None);
+    let blanks = std::iter::repeat_n([], 600);
+    assert_eq!(lexicon.lemmatize_many(blanks).count(), 600);
+}
+
+#[test]
 fn sentence_batch_matches_scalar_probes_and_surface_casing() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("xx_batch");

@@ -18,6 +18,12 @@ together; a dictionary package declares the engine versions it works with.
 - Building udlex from source needs Rust 1.101 or newer; until now it was 1.89. The
   ready packages need no Rust.
 
+### Added
+
+- Rust callers can pass a stream of tokenised sentences to
+  [`lemmatize_many`](docs/api.md#rust) on a base or layered lexicon.
+  Each sentence keeps its own context and gets one list of answers.
+
 ### Changed: size
 
 - Large dictionaries built with this version are several times smaller on disk, in
