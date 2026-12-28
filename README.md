@@ -13,6 +13,9 @@ call it from Python, the command line, Rust, C or [Go](https://github.com/gullda
 
 [224 languages and licenses](https://github.com/gulldan/udlex/blob/main/docs/languages.md) · [API](https://github.com/gulldan/udlex/blob/main/docs/api.md) · [Evaluation](https://github.com/gulldan/udlex/blob/main/benchmarks/README.md) · [Releases](https://github.com/gulldan/udlex/releases)
 
+In the development version, I [made the Rust dictionary tables more compact](https://github.com/gulldan/udlex/commit/ceb8108ad9d6595feecb8e81e989a1348a087722)
+and added a way to predict the lemma of an unknown word one letter at a time.
+
 ## Install
 
 Use Python 3.11+ and [uv](https://docs.astral.sh/uv/). In an empty directory,

@@ -14,6 +14,9 @@ Universal Dependencies и открытых словарей. Он работае
 
 [224 языка и лицензии](docs/languages.md) · [API](docs/api.md) · [Методика оценки](benchmarks/README.md) · [Релизы](https://github.com/gulldan/udlex/releases)
 
+В разрабатываемой версии я [уплотнил таблицы словаря в ядре на Rust](https://github.com/gulldan/udlex/commit/ceb8108ad9d6595feecb8e81e989a1348a087722)
+и добавил посимвольное восстановление начальной формы незнакомых слов.
+
 ## Установка
 
 Понадобятся Python 3.11 или новее и [uv](https://docs.astral.sh/uv/).
