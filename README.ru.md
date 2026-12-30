@@ -14,8 +14,9 @@ Universal Dependencies и открытых словарей. Он работае
 
 [224 языка и лицензии](docs/languages.md) · [API](docs/api.md) · [Методика оценки](benchmarks/README.md) · [Релизы](https://github.com/gulldan/udlex/releases)
 
-В разрабатываемой версии я [уплотнил таблицы словаря в ядре на Rust](https://github.com/gulldan/udlex/commit/ceb8108ad9d6595feecb8e81e989a1348a087722)
-и добавил посимвольное восстановление начальной формы незнакомых слов.
+У словарей, которые вы соберёте с udlex 1.2.0, [таблицы компактнее](https://github.com/gulldan/udlex/commit/ceb8108ad9d6595feecb8e81e989a1348a087722),
+а начальная форма незнакомых слов восстанавливается посимвольно. Готовые словари
+v1.1.0 работают с 1.2.0, но собраны до этого изменения.
 
 ## Установка
 
@@ -59,7 +60,7 @@ print(lexicon.lemmatize(["Кошки", "ловили", "мышей"]))
 
 ## Языки
 
-Движок доступен на PyPI. [Версия 1.1.1](CHANGELOG.md) использует
+Движок доступен на PyPI. [Версия 1.2.0](CHANGELOG.md) использует
 [словари из релиза v1.1.0](https://github.com/gulldan/udlex/releases/tag/v1.1.0).
 В [таблице языков](docs/languages.md) есть трёхбуквенные коды ISO 639-3,
 лицензии, размеры файлов и показатели точности.
@@ -262,8 +263,8 @@ udlex запоминает недавние предсказания. В Python 
 - **Rust.** Выполните `cargo add udlex-rs`, распакуйте архив словаря и вызовите
   `let lexicon = udlex_rs::load("bundle", "eng")?;`, затем
   `lexicon.lemma("mice", false)`. [API для Rust](https://docs.rs/udlex-rs)
-- **C.** [Скачайте сборку для Linux или macOS](https://github.com/gulldan/udlex/releases/tag/v1.1.1)
-  (`udlex-native-1.1.1-*.tar.gz`) или соберите `libudlex_capi` из корня репозитория
+- **C.** [Скачайте сборку для Linux или macOS](https://github.com/gulldan/udlex/releases/tag/v1.2.0)
+  (`udlex-native-1.2.0-*.tar.gz`) или соберите `libudlex_capi` из корня репозитория
   командой `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`.
   [Заголовочный файл](rust/capi/include/udlex.h) · [API для C](docs/api.md#c-api)
 - **Go.** [gulldan/udlex-go](https://github.com/gulldan/udlex-go)
