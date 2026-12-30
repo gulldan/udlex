@@ -23,7 +23,7 @@ pub const MIN_FORMAT_VERSION: u32 = 4;
 ///
 /// Dictionary wheels pin the core by this floor, never by the packing crate's
 /// version; there is no ceiling, a newer core refuses via [`FormatRange::remedy`].
-pub const MIN_CORE_RELEASE: &str = "1.0.0";
+pub const MIN_CORE_RELEASE: &str = "1.2.0";
 
 /// A closed range of on-disk format versions that one operation accepts;
 /// the single compatibility rule for the reader, the compiler and Python.

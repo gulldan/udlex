@@ -13,8 +13,9 @@ call it from Python, the command line, Rust, C or [Go](https://github.com/gullda
 
 [224 languages and licenses](https://github.com/gulldan/udlex/blob/main/docs/languages.md) · [API](https://github.com/gulldan/udlex/blob/main/docs/api.md) · [Evaluation](https://github.com/gulldan/udlex/blob/main/benchmarks/README.md) · [Releases](https://github.com/gulldan/udlex/releases)
 
-In the development version, I [made the Rust dictionary tables more compact](https://github.com/gulldan/udlex/commit/ceb8108ad9d6595feecb8e81e989a1348a087722)
-and added a way to predict the lemma of an unknown word one letter at a time.
+Dictionaries that you build with udlex 1.2.0 have [more compact tables](https://github.com/gulldan/udlex/commit/ceb8108ad9d6595feecb8e81e989a1348a087722)
+and predict the lemma of an unknown word one letter at a time. The published
+v1.1.0 dictionaries work with 1.2.0 but were built before this change.
 
 ## Install
 
@@ -55,7 +56,7 @@ index, pass `context=False` to `lemmatize` when indexing and querying.
 
 ## Languages
 
-The engine is on PyPI. Its [1.1.1 release](https://github.com/gulldan/udlex/blob/main/CHANGELOG.md)
+The engine is on PyPI. Its [1.2.0 release](https://github.com/gulldan/udlex/blob/main/CHANGELOG.md)
 uses the [v1.1.0 dictionaries](https://github.com/gulldan/udlex/releases/tag/v1.1.0).
 Pick a three-letter ISO 639-3 code from the [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md).
 It lists each dictionary's license, download size and accuracy.
@@ -246,8 +247,8 @@ timed. Results depend on the processor and the mix of words.
 - **Rust.** Run `cargo add udlex-rs`, extract a bundle, then call
   `let lexicon = udlex_rs::load("bundle", "eng")?;` and
   `lexicon.lemma("mice", false)`. [Rust API](https://docs.rs/udlex-rs)
-- **C.** [Download the Linux or macOS build](https://github.com/gulldan/udlex/releases/tag/v1.1.1)
-  (`udlex-native-1.1.1-*.tar.gz`) or build `libudlex_capi` from the repository
+- **C.** [Download the Linux or macOS build](https://github.com/gulldan/udlex/releases/tag/v1.2.0)
+  (`udlex-native-1.2.0-*.tar.gz`) or build `libudlex_capi` from the repository
   root with `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`.
   [Header](https://github.com/gulldan/udlex/blob/main/rust/capi/include/udlex.h) · [C API](https://github.com/gulldan/udlex/blob/main/docs/api.md#c-api)
 - **Go.** [gulldan/udlex-go](https://github.com/gulldan/udlex-go)

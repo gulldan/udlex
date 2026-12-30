@@ -3,74 +3,34 @@
 The engine (`udlex` on PyPI) and the dictionary packages are versioned
 together; a dictionary package declares the engine versions it works with.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-31
 
 ### After upgrading
 
-- The dictionary packages of 1.0 and 1.1 go on working. Those of 1.1 are faster, those
-  of 1.0 on words that return.
-- A dictionary that this version builds or compiles needs this version or a later
-  one. Earlier versions refuse it or say that there is no dictionary for the language.
-  Upgrading udlex helps in both cases.
-- `udlex compile` writes the lookup tables of your own dictionaries, built with an
-  earlier version, in the smaller form. What they have learned from a treebank gets
-  smaller and quicker only when you build them again.
-- Building udlex from source needs Rust 1.101 or newer; until now it was 1.89. The
-  ready packages need no Rust.
+- The dictionary packages of 1.0 and 1.1 go on working, and `udlex install` still
+  takes those of the v1.1.0 release.
+- A dictionary built or compiled with 1.2.0 needs udlex 1.2.0 or later.
+- Building udlex from source needs Rust 1.101 or newer; until now it was 1.89.
 
 ### Added
 
-- Rust callers can pass a stream of tokenised sentences to
-  [`lemmatize_many`](docs/api.md#rust) on a base or layered lexicon.
-  Each sentence keeps its own context and gets one list of answers.
+- Rust: [`lemmatize_many`](docs/api.md#rust) takes a stream of tokenised sentences
+  and gives one list of lemmas for each.
 
-### Changed: size
+### Changed: every dictionary
 
-- Large dictionaries built with this version are several times smaller on disk, in
-  memory and to download, and the packing changes no answer. Their words share every
-  equal ending, and the guesser keeps what it has learned in fewer bytes. A small
-  dictionary can grow, most often because its guesser is larger.
-- They open several times faster, too: the words of their largest table are not read
-  through any more. Checksums still guard every file, and a table that is wrong in
-  spite of them gives wrong lemmas, never a crash.
+- Words that return are answered from memory, and a guess for an unknown word takes
+  fewer steps. The memory takes about 2 MB per thread; see
+  [threads and memory](docs/api.md#threads-and-memory).
 
-### Changed: answers
+### Changed: dictionaries built with 1.2.0
 
-- A dictionary built with this version guesses better at the lemmas of words that it
-  does not know. It writes them letter by letter, as the words of the treebank teach
-  it, and then asks the dictionaries which of the likely ones they know.
-- A dictionary built with this version chooses better between the lemmas of an
-  ambiguous word: it also knows the usual part of speech of the two words on each
-  side, and learns from its mistakes how much each of them says. The parts of speech
-  are in a new file, `usual_tags.bin`.
-- The guesser for unknown words and the choice by neighbours ship unless the
-  development text shows that they do harm. Until now they had to make the answers
-  better there, which a short text cannot show. A corpus of fewer than 50 different
-  pairs of a word and its lemma teaches no guesser any more.
-- More tokens get the right lemma that way, averaged over the development texts of 93
-  languages, which the dictionaries had not seen.
-
-### Changed: speed
-
-- A loaded dictionary remembers the words that it has answered last, so that a word
-  that returns costs a look or two: in a list or alone, with `info=True`, with a user
-  dictionary and through the C interface. No answer depends on it. Threads that ask
-  at the same time have such a memory each, which takes about 2 MB after a long text;
-  see [threads and memory](docs/api.md#threads-and-memory).
-- A guess for a word outside the dictionaries takes fewer steps, and the words of a
-  list are looked up together, so that their waits for memory overlap. On Linux 5.14
-  and later a dictionary built with this version is in memory once it is open.
-- The words beside an ambiguous one choose its lemma in less time with dictionaries
-  built by this version, and fewer words need a choice. Dictionaries of earlier
-  versions keep the slower way.
-- The Python package makes the string of a lemma that returns only once, and no longer
-  leaves a copy in UTF-8 in every token that is not ASCII.
-
-### Fixed: dictionaries
-
-- A few words of a German treebank have a search pattern for a lemma, such as
-  `"^[a-zäöü].+los$`. Dictionaries no longer learn from them, and accuracy is no longer
-  measured on them: the German texts for that are 49 tokens smaller.
+- Large ones are several times smaller and open several times faster. `udlex compile`
+  packs the lookup tables of a dictionary that you already have.
+- Unknown words are guessed letter by letter, and an ambiguous word is decided by up
+  to two words on each side.
+- A corpus of fewer than 50 different pairs of a word and its lemma teaches no guesser.
+- Search patterns that a German treebank gives as lemmas are no longer learned.
 
 ## [1.1.1] - 2026-12-24
 
@@ -476,6 +436,7 @@ First public release.
 
 - Go bindings in the separate repository gulldan/udlex-go.
 
+[1.2.0]: https://github.com/gulldan/udlex/releases/tag/v1.2.0
 [1.1.1]: https://github.com/gulldan/udlex/releases/tag/v1.1.1
 [1.1.0]: https://github.com/gulldan/udlex/releases/tag/v1.1.0
 [1.0.1]: https://github.com/gulldan/udlex/releases/tag/v1.0.1

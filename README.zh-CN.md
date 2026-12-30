@@ -50,7 +50,7 @@ print(lexicon.lemmatize(["mice", "were", "running"]))
 
 ## 语言
 
-引擎发布在 PyPI 上。[1.1.1 版](CHANGELOG.md)使用
+引擎发布在 PyPI 上。[1.2.0 版](CHANGELOG.md)使用
 [v1.1.0 的词典](https://github.com/gulldan/udlex/releases/tag/v1.1.0)。
 [语言表](docs/languages.md)列出 ISO 639-3 三字母代码、许可证、下载大小和准确率。
 
@@ -224,8 +224,8 @@ udlex 会缓存最近的猜测。从 Python 调用时，1.1.0 首遍处理文本
 - **Rust。** 运行 `cargo add udlex-rs`，解压词典后调用
   `let lexicon = udlex_rs::load("bundle", "eng")?;` 和
   `lexicon.lemma("mice", false)`。[Rust API](https://docs.rs/udlex-rs)
-- **C。** [下载 Linux 或 macOS 预编译包](https://github.com/gulldan/udlex/releases/tag/v1.1.1)
-  （`udlex-native-1.1.1-*.tar.gz`），或在仓库根目录运行
+- **C。** [下载 Linux 或 macOS 预编译包](https://github.com/gulldan/udlex/releases/tag/v1.2.0)
+  （`udlex-native-1.2.0-*.tar.gz`），或在仓库根目录运行
   `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`
   构建 `libudlex_capi`。[头文件](rust/capi/include/udlex.h) · [C API](docs/api.md#c-api)
 - **Go。** [gulldan/udlex-go](https://github.com/gulldan/udlex-go)
