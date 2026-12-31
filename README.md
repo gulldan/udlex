@@ -13,9 +13,8 @@ call it from Python, the command line, Rust, C or [Go](https://github.com/gullda
 
 [224 languages and licenses](https://github.com/gulldan/udlex/blob/main/docs/languages.md) · [API](https://github.com/gulldan/udlex/blob/main/docs/api.md) · [Evaluation](https://github.com/gulldan/udlex/blob/main/benchmarks/README.md) · [Releases](https://github.com/gulldan/udlex/releases)
 
-Dictionaries that you build with udlex 1.2.0 have [more compact tables](https://github.com/gulldan/udlex/commit/ceb8108ad9d6595feecb8e81e989a1348a087722)
-and predict the lemma of an unknown word one letter at a time. The published
-v1.1.0 dictionaries work with 1.2.0 but were built before this change.
+The v1.2.1 dictionaries have [more compact tables](https://github.com/gulldan/udlex/commit/ceb8108ad9d6595feecb8e81e989a1348a087722)
+and predict the lemma of an unknown word one letter at a time.
 
 ## Install
 
@@ -28,7 +27,7 @@ or build a dictionary from your own data below.
 
 ```sh
 uv add udlex
-uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v1.1.0/udlex_dict_eng_nc-1.1.0-py3-none-any.whl"
+uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v1.2.1/udlex_dict_eng_nc-1.2.1-py3-none-any.whl"
 uv run udlex lemma -q eng mice were running
 ```
 
@@ -56,8 +55,8 @@ index, pass `context=False` to `lemmatize` when indexing and querying.
 
 ## Languages
 
-The engine is on PyPI. Its [1.2.0 release](https://github.com/gulldan/udlex/blob/main/CHANGELOG.md)
-uses the [v1.1.0 dictionaries](https://github.com/gulldan/udlex/releases/tag/v1.1.0).
+The engine is on PyPI. Its [1.2.1 release](https://github.com/gulldan/udlex/blob/main/CHANGELOG.md)
+installs the [v1.2.1 dictionaries](https://github.com/gulldan/udlex/releases/tag/v1.2.1).
 Pick a three-letter ISO 639-3 code from the [language table](https://github.com/gulldan/udlex/blob/main/docs/languages.md).
 It lists each dictionary's license, download size and accuracy.
 
@@ -75,11 +74,11 @@ Wheels cover Linux with glibc 2.28+ (x86_64 and aarch64), macOS (arm64 and
 x86_64) and Windows (x86_64). Building from source on other systems such as
 Alpine or older Linux distributions requires Rust 1.101+.
 
-Download `udlex_dict_<iso>-1.1.0-py3-none-any.whl` and install the file with
+Download `udlex_dict_<iso>-1.2.1-py3-none-any.whl` and install the file with
 `uv add`. Non-commercial wheels have `_nc` after the code. Python and the CLI
 find the installed dictionaries in the `udlex_bundle` namespace.
 
-Each `udlex-dict-<iso>-1.1.0-bundle.tar.gz` archive (`-nc` after the code where
+Each `udlex-dict-<iso>-1.2.1-bundle.tar.gz` archive (`-nc` after the code where
 applicable) extracts to `bundle/<iso>`. Unpack several into one directory.
 Without a dictionary wheel, udlex looks in `./bundle`. You can also set
 `UDLEX_BUNDLE` or pass the directory to `udlex.load(directory, iso)`.
@@ -131,14 +130,14 @@ uv run udlex --bundle example-bundle lemma -q eng cats mice
 ## Accuracy
 
 On the official test splits for **103 languages**, udlex returned the exact
-reference lemma **92.35%** of the time, averaged equally across languages.
+reference lemma **93.12%** of the time, averaged equally across languages.
 The evaluation uses pre-tokenized Universal Dependencies 2.19 data.
 The baseline copies the input unchanged. [Results by language](https://github.com/gulldan/udlex/blob/main/dictionaries/catalog/evaluation.json)
 
 | Languages | Scored on | udlex, macro % | Copy, % |
 | --- | --- | ---: | ---: |
-| 103 | official test split | 92.35 | 58.41 |
-| 109 | two-fold estimate (no separate test data) | 82.31 | 57.54 |
+| 103 | official test split | 93.12 | 58.41 |
+| 109 | two-fold estimate (no separate test data) | 85.67 | 57.54 |
 | 12 | no gold lemmas: unmeasured | — | — |
 
 The dictionaries use training and development texts. For languages without
@@ -155,22 +154,22 @@ including five spaCy languages where the training release was unknown.
 
 | System | Languages | System, % | udlex, % |
 | --- | ---: | ---: | ---: |
-| Stanza | 65 | 95.32 | 95.79 |
-| UDPipe 2 | 77 | 94.48 | 95.45 |
-| Trankit | 46 | 91.32 | 96.19 |
-| UDPipe 1 | 44 | 91.36 | 97.02 |
-| simplemma | 33 | 90.75 | 96.88 |
-| spaCy sm | 17 | 89.55 | 97.04 |
-| spaCy lg | 17 | 90.63 | 97.04 |
-| spaCy trf | 7 | 93.98 | 98.22 |
-| LemmaGen3 | 16 | 82.27 | 97.58 |
-| CoreNLP | 1 | 96.37 | 98.47 |
+| Stanza | 65 | 95.32 | 96.40 |
+| UDPipe 2 | 77 | 94.48 | 96.03 |
+| Trankit | 46 | 91.32 | 96.71 |
+| UDPipe 1 | 44 | 91.36 | 97.51 |
+| simplemma | 33 | 90.75 | 97.25 |
+| spaCy sm | 17 | 89.55 | 97.59 |
+| spaCy lg | 17 | 90.63 | 97.59 |
+| spaCy trf | 7 | 93.98 | 98.37 |
+| LemmaGen3 | 16 | 82.27 | 97.83 |
+| CoreNLP | 1 | 96.37 | 98.63 |
 
-udlex scored higher than Stanza on 42 of 65 languages. UDPipe 2 scored higher
-than udlex on 41 of 77. The median difference with UDPipe 2 is close to zero.
-A few languages, especially Uzbek, explain most of the one-point mean advantage
-for udlex. Without Uzbek and Zaar, that gap falls to 0.3 percentage points.
-Both systems led udlex by about five points on Korean.
+udlex scored higher than Stanza on 54 of 65 languages and higher than UDPipe 2
+on 45 of 77. The median difference with UDPipe 2 is close to zero. A few
+languages, especially Uzbek, explain much of the 1.5-point mean advantage for
+udlex. Without Uzbek and Zaar, that gap falls to 0.8 percentage points.
+Both systems led udlex by about one point on Korean.
 
 </details>
 
@@ -247,8 +246,8 @@ timed. Results depend on the processor and the mix of words.
 - **Rust.** Run `cargo add udlex-rs`, extract a bundle, then call
   `let lexicon = udlex_rs::load("bundle", "eng")?;` and
   `lexicon.lemma("mice", false)`. [Rust API](https://docs.rs/udlex-rs)
-- **C.** [Download the Linux or macOS build](https://github.com/gulldan/udlex/releases/tag/v1.2.0)
-  (`udlex-native-1.2.0-*.tar.gz`) or build `libudlex_capi` from the repository
+- **C.** [Download the Linux or macOS build](https://github.com/gulldan/udlex/releases/tag/v1.2.1)
+  (`udlex-native-1.2.1-*.tar.gz`) or build `libudlex_capi` from the repository
   root with `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`.
   [Header](https://github.com/gulldan/udlex/blob/main/rust/capi/include/udlex.h) · [C API](https://github.com/gulldan/udlex/blob/main/docs/api.md#c-api)
 - **Go.** [gulldan/udlex-go](https://github.com/gulldan/udlex-go)
@@ -256,7 +255,7 @@ timed. Results depend on the processor and the mix of words.
 ## Licenses
 
 The engine uses the [MIT license](https://github.com/gulldan/udlex/blob/main/LICENSE). Each dictionary has its own
-[license and sources](https://github.com/gulldan/udlex/blob/main/DICTIONARY_LICENSES.md). Of the 224 packages in v1.1.0,
+[license and sources](https://github.com/gulldan/udlex/blob/main/DICTIONARY_LICENSES.md). Of the 224 packages in v1.2.1,
 185 use CC BY-SA (184 under 4.0 and one under 3.0). The remaining 39 use
 CC BY-NC-SA 4.0, including English, Czech, Arabic and Italian.
 **Packages ending in `-nc` are for non-commercial use only.**

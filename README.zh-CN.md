@@ -22,7 +22,7 @@ Rust 引擎在本地查询由 Universal Dependencies 标注语料和开放词典
 
 ```sh
 uv add udlex
-uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v1.1.0/udlex_dict_eng_nc-1.1.0-py3-none-any.whl"
+uv add "udlex-dict-eng-nc @ https://github.com/gulldan/udlex/releases/download/v1.2.1/udlex_dict_eng_nc-1.2.1-py3-none-any.whl"
 uv run udlex lemma -q eng mice were running
 ```
 
@@ -50,8 +50,8 @@ print(lexicon.lemmatize(["mice", "were", "running"]))
 
 ## 语言
 
-引擎发布在 PyPI 上。[1.2.0 版](CHANGELOG.md)使用
-[v1.1.0 的词典](https://github.com/gulldan/udlex/releases/tag/v1.1.0)。
+引擎发布在 PyPI 上。[1.2.1 版](CHANGELOG.md)使用
+[v1.2.1 的词典](https://github.com/gulldan/udlex/releases/tag/v1.2.1)。
 [语言表](docs/languages.md)列出 ISO 639-3 三字母代码、许可证、下载大小和准确率。
 
 - `uv run udlex languages` 列出已安装的词典。
@@ -67,10 +67,10 @@ print(lexicon.lemmatize(["mice", "were", "running"]))
 （arm64、x86_64）和 Windows（x86_64）。在其他平台上，如旧版 Linux 和 Alpine，
 从源码构建需要 Rust 1.101 或更高版本。
 
-提前下载 `udlex_dict_<iso>-1.1.0-py3-none-any.whl`，用 `uv add` 安装本地文件。
+提前下载 `udlex_dict_<iso>-1.2.1-py3-none-any.whl`，用 `uv add` 安装本地文件。
 非商业包在语言代码后加 `_nc`。Python 和命令行会在 `udlex_bundle` 命名空间中查找词典。
 
-`udlex-dict-<iso>-1.1.0-bundle.tar.gz`（非商业包在语言代码后加 `-nc`）
+`udlex-dict-<iso>-1.2.1-bundle.tar.gz`（非商业包在语言代码后加 `-nc`）
 会解压到 `bundle/<iso>`。多个归档可解压到同一目录。未安装词典 wheel 时，
 udlex 会读取 `./bundle`。也可以设置 `UDLEX_BUNDLE` 或调用 `udlex.load(directory, iso)`。
 
@@ -119,14 +119,14 @@ uv run udlex --bundle example-bundle lemma -q eng cats mice
 
 ## 准确率
 
-在 **103 种语言**的官方测试集上，udlex 的词元精确匹配率按语言等权平均为 **92.35%**。
+在 **103 种语言**的官方测试集上，udlex 的词元精确匹配率按语言等权平均为 **93.12%**。
 评测使用 Universal Dependencies 2.19 中已分词的数据。基线方法直接原样返回输入。
 [各语言的结果](dictionaries/catalog/evaluation.json)
 
 | 语言数 | 评测方式 | udlex，宏平均 % | 原样复制，% |
 | --- | --- | ---: | ---: |
-| 103 | 官方测试集 | 92.35 | 58.41 |
-| 109 | 二折估计（没有独立的测试集） | 82.31 | 57.54 |
+| 103 | 官方测试集 | 93.12 | 58.41 |
+| 109 | 二折估计（没有独立的测试集） | 85.67 | 57.54 |
 | 12 | 没有标准词元：未测量 | — | — |
 
 词典从训练集和开发集学习。对没有官方开发集的语言，开发集的替代方案是在第一次
@@ -141,21 +141,21 @@ spaCy 的五种语言因训练数据版本未知而无法检查。
 
 | 系统 | 语言数 | 该系统，% | udlex，% |
 | --- | ---: | ---: | ---: |
-| Stanza | 65 | 95.32 | 95.79 |
-| UDPipe 2 | 77 | 94.48 | 95.45 |
-| Trankit | 46 | 91.32 | 96.19 |
-| UDPipe 1 | 44 | 91.36 | 97.02 |
-| simplemma | 33 | 90.75 | 96.88 |
-| spaCy sm | 17 | 89.55 | 97.04 |
-| spaCy lg | 17 | 90.63 | 97.04 |
-| spaCy trf | 7 | 93.98 | 98.22 |
-| LemmaGen3 | 16 | 82.27 | 97.58 |
-| CoreNLP | 1 | 96.37 | 98.47 |
+| Stanza | 65 | 95.32 | 96.40 |
+| UDPipe 2 | 77 | 94.48 | 96.03 |
+| Trankit | 46 | 91.32 | 96.71 |
+| UDPipe 1 | 44 | 91.36 | 97.51 |
+| simplemma | 33 | 90.75 | 97.25 |
+| spaCy sm | 17 | 89.55 | 97.59 |
+| spaCy lg | 17 | 90.63 | 97.59 |
+| spaCy trf | 7 | 93.98 | 98.37 |
+| LemmaGen3 | 16 | 82.27 | 97.83 |
+| CoreNLP | 1 | 96.37 | 98.63 |
 
-udlex 在 65 种语言中的 42 种上领先 Stanza。UDPipe 2 在 77 种语言中的 41 种上领先 udlex，
-两者差值的中位数接近零。udlex 平均领先约一个百分点，主要归功于乌兹别克语等少数语言。
-去掉乌兹别克语和扎尔语后，平均优势降到 0.3 个百分点。
-在韩语上，两个系统都领先 udlex 约五个百分点。
+udlex 在 65 种语言中的 54 种上领先 Stanza，在 77 种语言中的 45 种上领先 UDPipe 2。
+与 UDPipe 2 差值的中位数接近零。udlex 平均领先约 1.5 个百分点，很大程度上归功于乌兹别克语等少数语言。
+去掉乌兹别克语和扎尔语后，平均优势降到 0.8 个百分点。
+在韩语上，两个系统都领先 udlex 约一个百分点。
 
 </details>
 
@@ -224,8 +224,8 @@ udlex 会缓存最近的猜测。从 Python 调用时，1.1.0 首遍处理文本
 - **Rust。** 运行 `cargo add udlex-rs`，解压词典后调用
   `let lexicon = udlex_rs::load("bundle", "eng")?;` 和
   `lexicon.lemma("mice", false)`。[Rust API](https://docs.rs/udlex-rs)
-- **C。** [下载 Linux 或 macOS 预编译包](https://github.com/gulldan/udlex/releases/tag/v1.2.0)
-  （`udlex-native-1.2.0-*.tar.gz`），或在仓库根目录运行
+- **C。** [下载 Linux 或 macOS 预编译包](https://github.com/gulldan/udlex/releases/tag/v1.2.1)
+  （`udlex-native-1.2.1-*.tar.gz`），或在仓库根目录运行
   `cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi`
   构建 `libudlex_capi`。[头文件](rust/capi/include/udlex.h) · [C API](docs/api.md#c-api)
 - **Go。** [gulldan/udlex-go](https://github.com/gulldan/udlex-go)
@@ -233,7 +233,7 @@ udlex 会缓存最近的猜测。从 Python 调用时，1.1.0 首遍处理文本
 ## 许可证
 
 引擎使用 [MIT](LICENSE) 许可证。各词典有各自的[来源和许可证](DICTIONARY_LICENSES.md)。
-v1.1.0 的 224 个包中，185 个采用 CC BY-SA（184 个为 4.0 版，1 个为 3.0 版），
+v1.2.1 的 224 个包中，185 个采用 CC BY-SA（184 个为 4.0 版，1 个为 3.0 版），
 其余 39 个采用 CC BY-NC-SA 4.0，包括英语、捷克语、阿拉伯语和意大利语。
 **名称以 `-nc` 结尾的包仅限非商业用途。**
 
