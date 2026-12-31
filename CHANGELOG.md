@@ -3,6 +3,16 @@
 The engine (`udlex` on PyPI) and the dictionary packages are versioned
 together; a dictionary package declares the engine versions it works with.
 
+## [1.2.1] - 2026-12-31
+
+All 224 dictionaries are rebuilt with the engine of 1.2.0; the engine itself is the
+same. Run `udlex install` again to get them. They need udlex 1.2.0 or later.
+
+- Size: 282 MB together instead of 1,393 MB.
+- Accuracy: 93.12 % instead of 92.35 % on the 103 languages with an official test
+  split, 85.67 % instead of 82.31 % on the 109 scored in two halves.
+- Ligurian loses 1.5 points and German 0.06.
+
 ## [1.2.0] - 2026-12-31
 
 ### After upgrading
@@ -436,6 +446,7 @@ First public release.
 
 - Go bindings in the separate repository gulldan/udlex-go.
 
+[1.2.1]: https://github.com/gulldan/udlex/releases/tag/v1.2.1
 [1.2.0]: https://github.com/gulldan/udlex/releases/tag/v1.2.0
 [1.1.1]: https://github.com/gulldan/udlex/releases/tag/v1.1.1
 [1.1.0]: https://github.com/gulldan/udlex/releases/tag/v1.1.0
