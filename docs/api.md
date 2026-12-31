@@ -200,7 +200,7 @@ cargo run --release --manifest-path rust/Cargo.toml --example sentences -- bundl
 The C library reads the same dictionaries without Python. The
 [v1.2.1 release](https://github.com/gulldan/udlex/releases/tag/v1.2.1) has it
 prebuilt for Linux (glibc 2.28 or later) and macOS, with the header, as
-`udlex-native-1.2.1-<platform>.tar.gz`. Or build it with Rust and Cargo:
+`udlex-native-1.2.2-<platform>.tar.gz`. Or build it with Rust and Cargo:
 
 ```sh
 cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi

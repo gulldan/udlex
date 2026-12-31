@@ -5,6 +5,7 @@
 - [API](api.md): the Python package, the command line and the C library.
 - [Languages and accuracy](languages.md): every package with its license and
   measured accuracy.
+- [Accuracy and speed](benchmarks.md): udlex next to ten other lemmatizers.
 - [User dictionary](user-dictionary.md): your own overrides on top of a
   shipped dictionary.
 - [Building dictionaries](building-dictionaries.md): from your own tables, or

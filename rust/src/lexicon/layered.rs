@@ -431,8 +431,11 @@ impl RuntimeLexicon {
         self.lemma_among(token, sentence_initial, options, upos, words)
     }
 
-    /// See [`Lexicon::lemma_among`].
-    pub(crate) fn lemma_among<'a>(
+    /// [`Self::lemma_in_context`] with two words on each side, as
+    /// [`words_around`](crate::format::words_around) gives them; four empty words
+    /// leave the neighbours out.
+    #[must_use]
+    pub fn lemma_among<'a>(
         &'a self,
         token: &'a str,
         sentence_initial: bool,

@@ -39,9 +39,9 @@ cargo test --locked --manifest-path rust/Cargo.toml --workspace \
 ```
 
 CI also checks that the generated pages and numbers are current, executes the
-single ```` ```python ```` block in `README.md` and builds the C smoke test
-against the dictionary it creates. Keep exactly one such block there; other
-examples use ```` ```py ````.
+single ```` ```python ```` block in `docs/building-dictionaries.md` and builds the C
+smoke test against the dictionary it creates. Keep exactly one such block there;
+other examples use ```` ```py ````.
 
 Changes to the table formats or to `unsafe` code also run the
 [Kani](https://model-checking.github.io/kani/) proofs in the `proofs.rs` files.
@@ -64,8 +64,11 @@ cd rust && cargo kani -Z stubbing -j 4 --output-format terse
   [`dictionaries/catalog`](dictionaries/catalog) and
   [`benchmarks/generated/numbers.tex`](benchmarks/generated/numbers.tex).
   Do not type new numbers by hand.
-- `README.ru.md` and `README.zh-CN.md` translate `README.md`; update them in
-  the same change.
+- `README.<language>.md` translate `README.md`; update them in the same change.
+  `tests/test_readme.py` compares their sections, links and numbers, and checks the
+  facts of the README against the catalog.
+- PyPI shows `README.md` and crates.io shows `rust/README.md`, both as they were at
+  the release: a correction reaches them only with the next version.
 
 ## Dictionaries
 
@@ -83,3 +86,17 @@ evaluation.
 Keep a change to one topic, with tests for new behaviour. Write commit
 messages in the imperative ("Add ...", "Fix ..."), and add a line to
 [CHANGELOG.md](CHANGELOG.md) for anything a user would notice.
+
+## Releases
+
+The packages for Python, Rust, C and Go carry one version number. A release goes out
+in this order, each step after the one before it has succeeded:
+
+1. Set the version in `rust/Cargo.toml`, `rust/capi/Cargo.toml` and `CITATION.cff`,
+   and describe the change in `CHANGELOG.md`. `DICTIONARY_VERSION` in
+   `src/udlex/_cli_commands.py` changes only with new dictionaries.
+2. Tag `vX.Y.Z` on `main`. `release.yml` builds the wheels and C libraries and drafts
+   the GitHub release. Add the dictionaries, if they are new, and publish it.
+3. Run `pypi.yml` and `crates.yml` for the tag.
+4. In [udlex-go](https://github.com/gulldan/udlex-go), set the same version for the
+   module and for its `udlex-rs` dependency, rebuild the libraries and tag it.

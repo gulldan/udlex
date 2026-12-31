@@ -46,10 +46,6 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
         python: ['3.11', '3.14t', '3.15t']
-        exclude:
-          # The abi3t wheel links python3t.dll and is not tested on Windows.
-          - os: windows-2025
-            python: '3.15t'
         include:
           - os: ubuntu-24.04
             platform: manylinux_2_28_x86_64
@@ -225,9 +221,9 @@ jobs:
           import sys
           from pathlib import Path
 
-          sample, = re.findall(r'```python\n(.*?)```', Path('README.md').read_text(), re.S)
+          sample, = re.findall(r'```python\n(.*?)```', Path('docs/building-dictionaries.md').read_text(), re.S)
           os.chdir(sys.argv[1])
-          exec(compile(sample, 'README.md', 'exec'))
+          exec(compile(sample, 'building-dictionaries.md', 'exec'))
           PY
           cp rust/capi/tests/smoke.c "$probe"
           cd "$probe"
@@ -272,8 +268,8 @@ jobs:
           wheels=(udlex-"$RELEASE_VERSION"-*.whl)
           sdist="udlex-$RELEASE_VERSION.tar.gz"
           natives=(udlex-native-"$RELEASE_VERSION"-*.tar.gz)
-          if [[ ${#wheels[@]} -ne 14 || ${#natives[@]} -ne 4 || ! -f "$sdist" ]]; then
-            echo 'Expected fourteen wheels, four C libraries and one source distribution.' >&2
+          if [[ ${#wheels[@]} -ne 15 || ${#natives[@]} -ne 4 || ! -f "$sdist" ]]; then
+            echo 'Expected fifteen wheels, four C libraries and one source distribution.' >&2
             exit 1
           fi
           # SHA256SUMS is the dictionary manifest's; the engine has its own.

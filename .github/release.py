@@ -182,8 +182,9 @@ def check_wheel() -> None:
             if name.startswith(f"udlex-{version}.dist-info/sboms/")
         ):
             sys.exit("wheel SBOM exposes local file paths")
+    # Windows has no abi3t in the file name: the extension is _udlex.pyd there.
     if python == "3.15t" and not re.fullmatch(
-        r"udlex/_udlex\.abi3t(?:-[A-Za-z0-9_-]+)?\.so", extensions[0]
+        r"udlex/_udlex(?:\.abi3t(?:-[A-Za-z0-9_-]+)?\.so|\.pyd)", extensions[0]
     ):
         sys.exit("free-threaded wheel lacks an abi3t extension")
 

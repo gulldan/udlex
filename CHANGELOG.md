@@ -3,6 +3,20 @@
 The engine (`udlex` on PyPI) and the dictionary packages are versioned
 together; a dictionary package declares the engine versions it works with.
 
+## [1.2.2] - 2026-12-31
+
+The answers and the dictionaries stay those of 1.2.1.
+
+- The README is shorter, starts with `pip install udlex`, and is also in Spanish,
+  Japanese and German. The Rust crate has its own.
+- Corrected: the README of 1.2.1 gave the dictionary sizes of the release before. The
+  largest dictionary, Finnish, is a download of 17 MB, not 392 MB.
+- Python 3.15 is tested on every change, and free-threaded 3.15 on Windows gets a
+  wheel.
+- The packages for Python, Rust, C and Go now carry the same version number.
+- Rust: `RuntimeLexicon::lemma_among` and `format::words_around` are public, so that
+  the Go module chooses by two words on each side, as Python does.
+
 ## [1.2.1] - 2026-12-31
 
 All 224 dictionaries are rebuilt with the engine of 1.2.0; the engine itself is the
@@ -446,6 +460,7 @@ First public release.
 
 - Go bindings in the separate repository gulldan/udlex-go.
 
+[1.2.2]: https://github.com/gulldan/udlex/releases/tag/v1.2.2
 [1.2.1]: https://github.com/gulldan/udlex/releases/tag/v1.2.1
 [1.2.0]: https://github.com/gulldan/udlex/releases/tag/v1.2.0
 [1.1.1]: https://github.com/gulldan/udlex/releases/tag/v1.1.1

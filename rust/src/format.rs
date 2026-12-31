@@ -234,9 +234,9 @@ pub fn neighbours<T: AsRef<str>>(
     (previous, next)
 }
 
-/// The words [`around`] a token, with [`SENTENCE_START`] and [`SENTENCE_END`] where
-/// the sentence has none.
-pub(crate) fn words_around<T: AsRef<str>>(
+/// The two words before `tokens[index]` and the two after it, in the order of the text,
+/// with [`SENTENCE_START`] and [`SENTENCE_END`] where the sentence has none.
+pub fn words_around<T: AsRef<str>>(
     tokens: &[T],
     index: usize,
     opens: impl Fn(usize) -> bool,

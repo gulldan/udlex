@@ -5,6 +5,40 @@ small one from your own form/lemma tables, or rerun the release pipeline. For
 fixes on top of a shipped dictionary, a [user dictionary](user-dictionary.md)
 is simpler.
 
+## Two words in a minute
+
+Save this as `quickstart.py` and run it with `python quickstart.py`. Each line of the
+table holds a word form and its lemma, separated by a tab.
+
+```python
+from pathlib import Path
+
+import udlex
+
+bundle = Path("example-bundle")
+bundle.mkdir(exist_ok=True)
+words = bundle / "lemmas.tsv"
+words.write_text("cats\tcat\nmice\tmouse\n", encoding="utf-8")
+
+udlex.build_lexicon(
+    str(bundle / "eng"),
+    train=None,
+    dev=None,
+    test=None,
+    paradigms=[("example", str(words), False, False)],
+    name="eng",
+    language="English",
+    iso639_3="eng",
+)
+lexicon = udlex.load(bundle, "eng")
+print(lexicon.lemmatize(["cats", "mice", "unknown"]))
+# ['cat', 'mouse', 'unknown']
+```
+
+```sh
+udlex --bundle example-bundle lemma -q eng cats mice
+```
+
 ## From a form/lemma table
 
 `udlex.build_lexicon` builds one lexicon and publishes it atomically into a

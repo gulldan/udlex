@@ -26,6 +26,8 @@ jobs:
         env:
           MATURIN_PEP517_ARGS: --locked
         run: |
+          # Before cargo and rustc start side by side and both install the pinned toolchain.
+          rustup toolchain install
           python - <<'PY'
           import subprocess
           import sys
@@ -63,9 +65,9 @@ jobs:
           import sys
           from pathlib import Path
 
-          sample, = re.findall(r'```python\n(.*?)```', Path('README.md').read_text(), re.S)
+          sample, = re.findall(r'```python\n(.*?)```', Path('docs/building-dictionaries.md').read_text(), re.S)
           os.chdir(sys.argv[1])
-          exec(compile(sample, 'README.md', 'exec'))
+          exec(compile(sample, 'building-dictionaries.md', 'exec'))
           PY
           cc -std=c11 -Wall -Wextra -Werror -I rust/capi/include rust/capi/tests/smoke.c \
             -L "$lib" -Wl,-rpath,"$lib" -ludlex_capi -o "$probe/smoke"
@@ -97,6 +99,8 @@ jobs:
         env:
           MATURIN_PEP517_ARGS: --locked
         run: |
+          # Before cargo and rustc start side by side and both install the pinned toolchain.
+          rustup toolchain install
           python -m pip install maturin==1.17.0 pytest==9.2.0
           python -m pip install --no-deps --editable .
       - name: Test
@@ -104,6 +108,31 @@ jobs:
           python -m pytest -q
           cargo test --locked --no-fail-fast --manifest-path rust/Cargo.toml -p udlex-rs \
             --features train,user-dictionary-write
+
+  newest:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.15', '3.15t']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build the development checkout and test
+        env:
+          MATURIN_PEP517_ARGS: --locked
+        run: |
+          # Before cargo and rustc start side by side and both install the pinned toolchain.
+          rustup toolchain install
+          python -m pip install maturin==1.17.0 pytest==9.2.0
+          python -m pip install --no-deps --editable .
+          python -m pytest -q
 
   secrets:
     name: Secrets

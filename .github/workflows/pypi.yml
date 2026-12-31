@@ -72,8 +72,8 @@ jobs:
               --pattern "udlex-$version-*.whl" --pattern "udlex-$version.tar.gz"
             wheels=(dist/udlex-"$version"-*.whl)
             sdist="dist/udlex-$version.tar.gz"
-            if [[ ${#wheels[@]} -ne 14 || ! -f "$sdist" ]]; then
-              echo 'Expected fourteen wheels and one source distribution.' >&2
+            if [[ ${#wheels[@]} -ne 15 || ! -f "$sdist" ]]; then
+              echo 'Expected fifteen wheels and one source distribution.' >&2
               exit 1
             fi
             assets=("${wheels[@]}" "$sdist")

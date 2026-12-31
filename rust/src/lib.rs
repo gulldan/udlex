@@ -1,4 +1,4 @@
-//! udlex — a high-throughput lookup-and-suffix-rule lemmatizer.
+//! udlex is a fast lemmatizer for 224 languages.
 //!
 //! A token is answered by the first stage that knows it:
 //!
@@ -39,6 +39,10 @@
 //! both halves share.
 
 pub mod format;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
 
 #[cfg(feature = "infer")]
 mod guesser;

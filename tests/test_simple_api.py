@@ -39,16 +39,16 @@ def _bundle(tmp_path: Path, write_lexicon: Callable[..., None]) -> Path:
     return bundle
 
 
-def test_the_readme_example_runs_twice(
+def test_the_building_example_runs_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    readme = Path(__file__).resolve().parent.parent / "README.md"
+    guide = Path(__file__).parents[1] / "docs" / "building-dictionaries.md"
     (example,) = re.findall(
-        r"```python\n(.*?)```", readme.read_text(encoding="utf-8"), re.DOTALL
+        r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL
     )
     monkeypatch.chdir(tmp_path)
     for _ in range(2):
-        exec(compile(example, readme, "exec"), {})  # noqa: S102 - our own README
+        exec(compile(example, guide, "exec"), {})  # noqa: S102 - our own guide
 
 
 def test_a_lexicon_is_its_own_copy(

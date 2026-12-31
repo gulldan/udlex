@@ -3,12 +3,12 @@
 ## 1. Install the engine
 
 ```sh
-uv add udlex
+pip install udlex        # in a uv project: uv add udlex
 ```
 
 Python 3.11 or newer. Wheels exist for Linux with glibc 2.28 or later (x86_64,
 aarch64), macOS (arm64, x86_64) and Windows (x86_64). Elsewhere, for example on
-older Linux and Alpine, uv builds the package from source, which needs Rust 1.101
+older Linux and Alpine, the package is built from source, which needs Rust 1.101
 or newer.
 
 ## 2. Install a dictionary
@@ -16,27 +16,30 @@ or newer.
 The engine has no dictionaries. Each language is a separate package attached
 to the [v1.2.1 release](https://github.com/gulldan/udlex/releases/tag/v1.2.1),
 not on PyPI. Name languages by their ISO 639-3 code; the
-[language table](languages.md) lists all of them. Add a dictionary to the
-project by its wheel URL, so that `uv.lock` records it:
+[language table](languages.md) lists all of them.
 
 ```sh
-uv run udlex install --dry-run rus     # prints the wheel URL
-uv add "udlex-dict-rus @ https://github.com/gulldan/udlex/releases/download/v1.2.1/udlex_dict_rus-1.2.1-py3-none-any.whl"
+udlex install rus
 ```
 
-`udlex install rus` installs the wheel into the current environment with
-`uv pip` (or pip when uv is missing). That is enough outside a project; inside a
-uv project the next `uv sync` removes it, so `udlex install` prints the
-`uv add` command to run instead.
+This installs the wheel into the current environment with `uv pip`, or with pip
+when uv is missing. In a uv project the next `uv sync` would remove it, so there
+`udlex install` also prints the `uv add` command that records the dictionary in
+`uv.lock`. `--dry-run` prints the download address and installs nothing:
+
+```sh
+uv run udlex install --dry-run rus
+uv add "udlex-dict-rus @ https://github.com/gulldan/udlex/releases/download/v1.2.1/udlex_dict_rus-1.2.1-py3-none-any.whl"
+```
 
 Non-commercial packages carry `_nc` in the wheel name
 (`udlex_dict_eng_nc-1.2.1-py3-none-any.whl`) and `-nc` in the distribution name
 (`udlex-dict-eng-nc`); see [DICTIONARY_LICENSES.md](../DICTIONARY_LICENSES.md).
 
-Without network access, download the wheels once and `uv add` the files. The
-`udlex-dict-<iso>-1.2.1-bundle.tar.gz` archives are the same dictionaries as a
-plain directory: each unpacks into `bundle/<iso>`, and several can share one
-`bundle/`.
+Without network access, download the wheels once and install the files with pip or
+`uv add`. The `udlex-dict-<iso>-1.2.1-bundle.tar.gz` archives are the same
+dictionaries as a plain directory: each unpacks into `bundle/<iso>`, and several
+can share one `bundle/`.
 
 ## 3. Lemmatize
 
@@ -82,9 +85,9 @@ guess, `identity` that nothing matched and the token came back unchanged. To nev
 ## 4. From the shell
 
 ```sh
-uv run udlex languages                  # installed dictionaries, with accuracy
-uv run udlex lemma rus Мама мыла раму   # one lemma per line
-echo мыла | uv run udlex lemma -q --json rus
+udlex languages                  # installed dictionaries, with accuracy
+udlex lemma rus Мама мыла раму   # one lemma per line
+echo мыла | udlex lemma -q --json rus
 ```
 
 `lemma` reads tokens from standard input, one per line, when none are given.

@@ -4,8 +4,8 @@ usage: python -I make_tables.py
 
 Reads benchmarks/evidence (speed receipts, and other lemmatizers scored on the same
 test words in evidence/census) and the release catalog in dictionaries/catalog, and
-writes benchmarks/generated/numbers.tex, the macros the README tables take their
-numbers from. The comparison rules are stated next to the code that
+writes benchmarks/generated/numbers.tex, the macros that docs/benchmarks.md and the
+README take their numbers from. The comparison rules are stated next to the code that
 applies them.
 """
 

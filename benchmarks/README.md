@@ -1,6 +1,6 @@
 # Benchmarks
 
-The evidence behind the accuracy and speed tables of the README: speed and memory
+The evidence behind the tables of [Accuracy and speed](../docs/benchmarks.md): speed and memory
 receipts, other lemmatizers scored on the same test words, the timing harness, and the
 script that turns them into numbers.
 
@@ -9,8 +9,8 @@ uv run --frozen python -I benchmarks/scripts/make_tables.py
 ```
 
 `make_tables.py` writes [`generated/numbers.tex`](generated/numbers.tex), one LaTeX
-macro per number and the bodies of the comparison tables; the README tables are copied
-from it. It reads only committed files:
+macro per number and the bodies of the comparison tables; the tables of that page
+and of the README are copied from it. It reads only committed files:
 
 | Input | What it holds |
 | --- | --- |
