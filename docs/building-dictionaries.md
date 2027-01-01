@@ -134,20 +134,7 @@ chance explains.
 
 ## The release pipeline
 
-[`dictionaries/`](../dictionaries) holds the scripts that built the 224 v1.2.1
-packages: download and verify every pinned input, split the UD 2.19
-treebanks, extract the dictionaries, choose the dictionary order and options
-on dev, package wheels and archives with their licenses, and score them. The
-stages, the data-use rules and the license policy are documented in
-[`dictionaries/README.md`](../dictionaries/README.md); the inputs are pinned by
-URL and SHA-256 in [`dictionaries/sources.json`](../dictionaries/sources.json)
-and the license policy is [`dictionaries/policy.json`](../dictionaries/policy.json).
-
-To add a dictionary source, add it to `sources.json` with its license and
-pins, rebuild, and compare the new `evaluation.json` with the committed one in
-[`dictionaries/catalog`](../dictionaries/catalog). After the catalog changes,
-regenerate the documentation pages:
-
-```sh
-uv run --frozen python dictionaries/pages.py
-```
+[`dictionaries/`](../dictionaries/README.md) holds the scripts that built the 224
+packages of the release and describes their stages, the use of the data and the
+licenses. To add a source, add it to `sources.json` with its license and pins, rebuild,
+and compare the new `evaluation.json` with the committed one.

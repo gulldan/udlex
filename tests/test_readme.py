@@ -2,6 +2,7 @@
 
 import json
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,32 @@ def test_the_readme_agrees_with_the_catalog() -> None:
     languages, accuracy, copied = scored
     assert f"**{accuracy}%** of words, averaged over {languages} languages" in ENGLISH
     assert f"{copied}%" in ENGLISH
+
+
+def test_the_readme_has_the_measured_accuracy_and_speed() -> None:
+    tables = runpy.run_path(str(ROOT / "benchmarks" / "scripts" / "make_tables.py"))
+    accuracy = tables["readme_accuracy"](tables["release_scores"]())
+    speed = tables["readme_speed"](tables["speed"]())
+    measured = [line for line in accuracy + speed if line.startswith("|")]
+    begin, end = (ENGLISH.index(f"## {name}\n") for name in ("Accuracy", "Limitations"))
+    shown = re.findall(r"^\| (?!Language ).*\d.*$", ENGLISH[begin:end], re.MULTILINE)
+    assert sorted(shown) == sorted(measured)
+    text = " ".join(ENGLISH[begin:end].split())
+    for line in speed:
+        if not line.startswith("|"):
+            for value in re.findall(r"\d[\d.]*[Mk]", line):
+                assert value in text, line
+    better = {"UDPipe 2": 0, "Stanza": 0}
+    for row in re.findall(r"^\| \w+ `\w{3}` \|(.*)\|$", ENGLISH, re.MULTILINE):
+        ours, *theirs = (cell.strip(" *") for cell in row.split("|"))
+        for name, value in zip(better, theirs, strict=False):
+            better[name] += value != "—" and float(value) > float(ours)
+    assert (
+        "UDPipe 2 is more accurate than udlex on {} and Stanza on {},".format(
+            *better.values()
+        )
+        in text
+    )
 
 
 def test_the_crate_readme_downloads_the_current_dictionaries() -> None:

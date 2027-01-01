@@ -1,18 +1,66 @@
 # API
 
-The Python package is the full interface; its docstrings, in
-[`src/udlex/_udlex.pyi`](../src/udlex/_udlex.pyi) and
-[`src/udlex/__init__.py`](../src/udlex/__init__.py), are the reference for
-every argument. This page is the map. The command line and the C library
-expose a subset.
+[Install](#install) · [Python](#python) · [Command line](#command-line) ·
+[Rust](#rust) · [C](#c-api)
+
+The Python package is the full interface; `help(udlex)` explains every argument. The
+command line and the C library have a part of it.
+
+## Install
+
+`pip install udlex` takes a wheel from PyPI. Where there is none, for example on Alpine
+or a Linux older than glibc 2.28, it builds the package, which needs Rust 1.101 or newer.
+
+`udlex install rus deu` downloads dictionaries from the
+[v1.2.1 release](https://github.com/gulldan/udlex/releases/tag/v1.2.1) and installs them
+into the current environment. The next `uv sync` of a uv project would remove them, so
+there the command also prints the `uv add` line that records them in `uv.lock`. With
+`--dry-run` it prints the addresses and installs nothing:
+
+```sh
+uv run udlex install --dry-run rus
+uv add "udlex-dict-rus @ https://github.com/gulldan/udlex/releases/download/v1.2.1/udlex_dict_rus-1.2.1-py3-none-any.whl"
+```
+
+Without network access, download the wheels once and give the files to pip or `uv add`.
+The `udlex-dict-<iso>-1.2.1-bundle.tar.gz` archives hold the same dictionaries as plain
+directories: each unpacks into `bundle/<iso>`, and several can share one `bundle`. The
+names of non-commercial dictionaries contain `nc`, as in
+`udlex_dict_eng_nc-1.2.1-py3-none-any.whl`.
+
+### Where dictionaries are found
+
+`udlex.load("<iso>")` and the command line read one place, the first that applies:
+
+1. the directory in `UDLEX_BUNDLE`, if set;
+2. the installed dictionary wheels, if any;
+3. `./bundle`.
+
+`udlex.load(directory, "<iso>")` and `udlex --bundle directory` open one directory and
+skip the search. `udlex.bundle_paths()` shows what will be searched. When a language is
+missing, the error names the places it looked.
+
+Load dictionaries only from sources you trust, and keep their directories writable only
+by the accounts that manage them.
 
 ## Python
+
+```py
+import udlex
+
+lexicon = udlex.load("rus")
+print(lexicon.lemmatize(["Мама", "мыла", "раму"]))
+# ['мама', 'мыть', 'рама']
+
+for info in lexicon.lemmatize(["мыла", "гуглояндексами"], info=True):
+    print(info.lemma, info.source, info.source.is_known())
+```
 
 ### Opening a dictionary
 
 | Call | Does |
 | --- | --- |
-| `udlex.load("rus")` | Find an installed language by ISO 639-3 code (or by the `name` of a lexicon you built) and open it. See [where dictionaries are found](quickstart.md#where-dictionaries-are-found). |
+| `udlex.load("rus")` | Find an installed language by ISO 639-3 code (or by the `name` of a lexicon you built) and open it. |
 | `udlex.load(directory, "rus")` | Open a language from one bundle directory. |
 | `udlex.Lexicon(path)` | Open one lexicon directory directly. |
 | `udlex.supported_languages(bundle=None)` | `Language` records (code, name, variant, `selection_accuracy`, entries) without opening any table. |
@@ -46,9 +94,10 @@ cannot be opened or was written by an incompatible version.
 
 Shared arguments:
 
-- `sentence_initial`: a bool per token for `lemmatize`, one bool for `lemma`.
-  Without it, the first token of the call is sentence-initial. It only changes
-  capitalised tokens.
+- `sentence_initial`: a bool per token for `lemmatize`, one bool for `lemma`. It tells
+  a capitalised ordinary word from a name, so it only changes capitalised tokens.
+  Without it, the first token of the call is sentence-initial. When one call holds
+  several sentences, mark where each begins, or use `lemmatize_many`.
 - `info=True`: return `LemmaInfo(lemma, source)` instead of strings, with the
   same lookups.
 - `protected` and `entities` (per-token masks for `lemmatize`; `protected`
@@ -117,9 +166,12 @@ released packages, whose scores are in [languages.md](languages.md)),
 
 ### Threads and memory
 
-Threads may share one loaded `Lexicon`. They do not wait for each other in it, only for
-the GIL where Python has one. The files of a dictionary are in memory once for all
-processes that use it.
+Opening a dictionary is the slow step: do it once and share the `Lexicon`. It never
+changes, and threads do not wait for each other in it, only for the GIL where Python has
+one. It cannot be pickled: a worker process of `multiprocessing` or joblib loads its own.
+The files of a dictionary are in memory once for all processes that use it. Installing
+another version meanwhile is safe; writing into the files of a loaded one, or truncating
+them, can crash the process.
 
 A lexicon also remembers the words that it has answered last, 32,768 at most, so that a
 word that returns costs a look or two; no answer depends on it. That takes some 30 kB
@@ -198,9 +250,9 @@ cargo run --release --manifest-path rust/Cargo.toml --example sentences -- bundl
 ## C API
 
 The C library reads the same dictionaries without Python. The
-[v1.2.1 release](https://github.com/gulldan/udlex/releases/tag/v1.2.1) has it
-prebuilt for Linux (glibc 2.28 or later) and macOS, with the header, as
-`udlex-native-1.2.2-<platform>.tar.gz`. Or build it with Rust and Cargo:
+[latest release](https://github.com/gulldan/udlex/releases/latest) has it prebuilt for
+Linux (glibc 2.28 or later) and macOS, with the header, as
+`udlex-native-<version>-<platform>.tar.gz`. Or build it with Rust and Cargo:
 
 ```sh
 cargo build --locked --release --manifest-path rust/Cargo.toml -p udlex-capi
@@ -258,7 +310,3 @@ int main(void) {
 For a lemma longer than the buffer, the call returns `UDLEX_NATIVE_MORE_SPACE`;
 allocate `length` bytes and call again. The C library has no user-dictionary or
 span functions.
-
-## Other bindings
-
-- Go: [gulldan/udlex-go](https://github.com/gulldan/udlex-go).

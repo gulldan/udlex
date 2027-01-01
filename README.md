@@ -71,30 +71,86 @@ On the official Universal Dependencies 2.19 test sets, udlex returns the exact
 reference lemma for **93.12%** of words, averaged over 103 languages. Leaving every
 word unchanged would give 58.41%.
 
-The same test words, given to other lemmatizers:
+Share of words with the right lemma, in percent, best in bold:
 
-| System | Languages | System, % | udlex, % |
-| --- | ---: | ---: | ---: |
-| Stanza | 65 | 95.32 | 96.40 |
-| UDPipe 2 | 77 | 94.48 | 96.03 |
-| spaCy lg | 17 | 90.63 | 97.59 |
-| simplemma | 33 | 90.75 | 97.25 |
+| Language | udlex | UDPipe 2 | Stanza | spaCy lg | simplemma |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Arabic `arb` | 95.28 | 95.25 | **95.50** | — | — |
+| Catalan `cat` | 98.81 | **99.49** | 99.08 | 96.55 | 95.38 |
+| Danish `dan` | 97.31 | **97.65** | 96.99 | 94.85 | 94.91 |
+| Dutch `nld` | 95.99 | **96.48** | 95.50 | 91.34 | 91.11 |
+| English `eng` | 98.63 | **99.06** | 98.72 | 96.61 | 94.72 |
+| Finnish `fin` | **96.30** | 92.33 | 95.22 | 81.73 | 84.00 |
+| German `deu` | **99.00** | 98.09 | 98.50 | 83.06 | 97.08 |
+| Greek `ell` | **98.38** | 96.16 | 96.58 | 88.93 | 92.81 |
+| Hindi `hin` | **98.87** | **98.87** | 96.84 | — | 95.24 |
+| Italian `ita` | 98.25 | **98.92** | 98.35 | 97.47 | 95.20 |
+| Japanese `jpn` | 98.16 | **98.53** | 98.32 | — | — |
+| Korean `kor` | 93.23 | **94.39** | 94.16 | 87.10 | — |
+| Polish `pol` | 98.32 | **98.41** | 97.33 | 93.74 | 94.76 |
+| Romanian `ron` | **96.19** | 95.85 | 95.85 | 70.19 | 86.93 |
+| Russian `rus` | **97.66** | 97.58 | 96.69 | 85.86 | 93.25 |
+| Slovenian `slv` | 98.26 | **98.73** | 97.88 | 95.93 | 95.31 |
+| Spanish `spa` | 98.90 | 99.12 | **99.31** | 98.57 | 92.84 |
+| Swedish `swe` | **98.36** | 97.89 | 98.01 | 91.74 | 94.21 |
+| Turkish `tur` | 93.62 | **94.73** | 93.64 | — | 91.16 |
+| Ukrainian `ukr` | 97.68 | **97.76** | 96.67 | 89.68 | 91.84 |
 
-Compare numbers within a row only, because each row covers different languages. The
-lead over UDPipe 2 comes from a few languages; the median difference is close to
-zero. On Korean, Stanza and UDPipe 2 are about one point better.
-[All ten systems and the method](https://github.com/gulldan/udlex/blob/main/docs/benchmarks.md)
+These are the 15 languages that all five systems cover, and five large ones that some
+of them lack. French and Portuguese are missing because the other systems were scored
+there on another treebank. Of these 20 languages, UDPipe 2 is more accurate than udlex on
+12 and Stanza on 8, mostly by less than one point; both are neural.
+
+Averages over every language that a system shares with udlex:
+
+| System | Languages | System, % | udlex, % | udlex better / worse, languages |
+| --- | ---: | ---: | ---: | ---: |
+| UDPipe 2 | 77 | 94.48 | 96.03 | 45 / 29 |
+| Stanza | 65 | 95.32 | 96.40 | 54 / 11 |
+| Trankit | 46 | 91.32 | 96.71 | 41 / 5 |
+| UDPipe 1 | 44 | 91.36 | 97.51 | 44 / 0 |
+| simplemma | 33 | 90.75 | 97.25 | 33 / 0 |
+| spaCy lg | 17 | 90.63 | 97.59 | 17 / 0 |
+| spaCy sm | 17 | 89.55 | 97.59 | 17 / 0 |
+| LemmaGen3 | 16 | 82.27 | 97.83 | 16 / 0 |
+| spaCy trf | 7 | 93.98 | 98.37 | 7 / 0 |
+| CoreNLP | 1 | 96.37 | 98.63 | 1 / 0 |
+
+Compare averages within a row only, because each row covers different languages. The
+lead over UDPipe 2 comes from a few languages; the median difference is close to zero.
+udlex, UDPipe, Stanza and Trankit learned from the same treebanks as the test sets. The
+others also draw on word lists and corpora with other rules for lemmas, which can lower
+their scores here: the German, Russian and Ukrainian models of spaCy, for example.
+
+[Accuracy of every language](https://github.com/gulldan/udlex/blob/main/docs/languages.md) ·
+[How accuracy was compared](https://github.com/gulldan/udlex/blob/main/benchmarks/README.md#accuracy)
 
 ## Speed
 
-Time per word from Python with the dictionaries loaded, measured with udlex 1.1.1:
+Words per second on one core of an AMD Ryzen 9 7950X, called from Python, with the
+dictionary or model loaded. Each row covers the languages that both systems have:
 
-| Compared with | Languages | udlex, first / repeated pass | Other system, first / repeated pass |
-| --- | ---: | ---: | ---: |
-| simplemma | 37 | 0.42 / 0.10 µs | 0.75 / 0.16 µs |
-| LemmaGen3 | 17 | 0.47 / 0.11 µs | 0.22 / 0.20 µs |
+| System | Languages | System, words/s | udlex, words/s | udlex is faster | Memory, MB: system / udlex |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LemmaGen3 | 17 | 4.1M | 4.8M | 1.1× | 22 / 33 |
+| simplemma | 37 | 1.5M | 4.7M | 2.9× | 66 / 29 |
+| spaCy sm | 20 | 27k | 4.8M | 180× | 699 / 32 |
+| spaCy lg | 20 | 25k | 4.8M | 200× | 1516 / 32 |
+| UDPipe 1 | 50 | 15k | 4.6M | 260× | 125 / 29 |
+| CoreNLP | 1 | 27k | 8.3M | 310× | 251 / 34 |
+| Stanza | 90 | 4.5k | 3.5M | 840× | 1016 / 26 |
+| spaCy trf | 8 | 278 | 5.2M | 20k× | 1239 / 32 |
+| Trankit | 53 | 74 | 4.4M | 54k× | 2938 / 29 |
 
-[Throughput, memory and neural systems](https://github.com/gulldan/udlex/blob/main/docs/benchmarks.md)
+M is a million, k a thousand. All but LemmaGen3 and simplemma also tag parts of speech in
+that time. On an RTX 4090, spaCy trf reaches 20k words per second, Stanza 16k and
+Trankit 3.9k. UDPipe 2 was not timed.
+
+udlex 1.2.2 was given lists of 256 words of a text that it had not seen before. The
+median over 169 languages is 5.2M such words per second from Python and 7.4M from Rust;
+when the same text returns, 19.5M and 35.7M.
+
+[How speed was measured](https://github.com/gulldan/udlex/blob/main/benchmarks/README.md#speed)
 
 ## Limitations
 
@@ -121,10 +177,8 @@ All four carry the same version number and read the same dictionaries.
 
 ## Documentation
 
-- [Quick start](https://github.com/gulldan/udlex/blob/main/docs/quickstart.md), with
-  offline installation
 - [API](https://github.com/gulldan/udlex/blob/main/docs/api.md) for Python, the command
-  line, Rust and C
+  line, Rust and C, with offline installation
 - [Override single words](https://github.com/gulldan/udlex/blob/main/docs/user-dictionary.md)
 - [Build a dictionary](https://github.com/gulldan/udlex/blob/main/docs/building-dictionaries.md)
 - [Changelog](https://github.com/gulldan/udlex/blob/main/CHANGELOG.md)

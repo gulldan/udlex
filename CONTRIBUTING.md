@@ -60,13 +60,12 @@ cd rust && cargo kani -Z stubbing -j 4 --output-format terse
   catalog. Edit [`dictionaries/pages.py`](dictionaries/pages.py), not the
   pages, and run `uv run --frozen python dictionaries/pages.py`;
   `--check` fails when a page is stale.
-- Numbers about accuracy and speed come from committed receipts:
-  [`dictionaries/catalog`](dictionaries/catalog) and
-  [`benchmarks/generated/numbers.tex`](benchmarks/generated/numbers.tex).
-  Do not type new numbers by hand.
+- The accuracy and speed tables of `README.md` are what
+  `uv run --frozen python -I benchmarks/scripts/make_tables.py` prints from the
+  [measurements](benchmarks/README.md). Do not type numbers by hand.
 - `README.<language>.md` translate `README.md`; update them in the same change.
   `tests/test_readme.py` compares their sections, links and numbers, and checks the
-  facts of the README against the catalog.
+  facts of the README against the catalog and the measurements.
 - PyPI shows `README.md` and crates.io shows `rust/README.md`, both as they were at
   the release: a correction reaches them only with the next version.
 

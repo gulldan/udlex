@@ -27,12 +27,29 @@ LANGUAGES_INTRO = """\
 
 {generated}
 
-The v{version} release has a dictionary package for {packages} languages.
-Accuracy is exact lemma match on the gold tokens of Universal Dependencies 2.19,
-as scored by [`dictionaries/evaluate.py`](../dictionaries/evaluate.py). *Copy*
-is the accuracy of returning every token unchanged.
+udlex has dictionaries for {packages} languages. Install one by its code, for example
+`udlex install deu`. Packages ending in `-nc` are for non-commercial use only; see
+[DICTIONARY_LICENSES.md](../DICTIONARY_LICENSES.md).
 
-| Scored on | Languages | Macro accuracy, % | Copy, % |
+- *Accuracy*: how many words of a test text get exactly the reference lemma.
+- *Copy*: how many would be right if every word were left unchanged.
+- *Scored on*: how the test text was chosen, see [below](#how-accuracy-is-measured).
+  Scores on few words are rough estimates.
+- *Wheel*: the size of the download. A large dictionary takes two to four times as
+  much on disk, and opening it reads all of it.
+
+| Code | Language | Accuracy, % | Copy, % | Words scored | Scored on | License \
+| Package | Treebank | Wheel, MB |
+| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- | ---: |
+"""
+
+LANGUAGES_METHOD = """
+## How accuracy is measured
+
+The texts are those of Universal Dependencies 2.19, already split into words.
+[`dictionaries/evaluate.py`](../dictionaries/evaluate.py) scores them.
+
+| Scored on | Languages | Average accuracy, % | Copy, % |
 | --- | ---: | ---: | ---: |
 | test | {official} | {official_macro} | {official_copy} |
 | 2-fold | {twofold} | {twofold_macro} | {twofold_copy} |
@@ -44,7 +61,7 @@ is the accuracy of returning every token unchanged.
 - **test†** ({no_dev} languages): as *test*, but the treebank has no dev sentence
   that is new to training. With at least 2,000 training tokens the options were
   chosen on a stand-in carved from the training split; below that the defaults
-  stayed (see [Data use](../dictionaries/README.md#data-use)).
+  stayed.
 - **2-fold**: the treebank has no training split, or no test sentence that is new
   to training. It is cut into two halves (by document where the treebank marks
   documents, otherwise by sentence, so halves may share a document) and each
@@ -55,22 +72,8 @@ is the accuracy of returning every token unchanged.
 {copies}- **—**: no gold lemmas. The package is built from dictionaries alone; its
   accuracy is unmeasured.
 
-*Wheel* is the size of the download. A large dictionary takes two to four times as
-much on disk, and opening it reads all of it.
-
 The dev stand-in of test† and 2-fold languages was introduced after the first test
 evaluation, so their scores are partly exploratory.
-
-Packages ending in `-nc` are for non-commercial use only; see
-[DICTIONARY_LICENSES.md](../DICTIONARY_LICENSES.md). The build report, with the
-dictionary order chosen on dev and the gate statistics, is
-[`dictionaries/catalog/EVALUATION.md`](../dictionaries/catalog/EVALUATION.md);
-there `New` is this release, and the column headed by a version number is the
-build it was compared with.
-
-| Code | Language | Package | License | Scored on | Accuracy, % | Copy, % \
-| Gold tokens | Treebank | Wheel, MB |
-| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- | ---: |
 """
 
 COPIES = """\
@@ -84,9 +87,8 @@ LICENSES_PAGE = """\
 {generated}
 
 The udlex code is MIT. The dictionary packages are data with their own licenses,
-which follow from the sources they were built from. The rules are in
-[`dictionaries/README.md`](dictionaries/README.md#licenses); this page lists what
-they gave for release v{version}.
+which follow from the sources they were built from. This page is for the packages of
+release v{version}.
 
 ## How a package gets its license
 
@@ -121,8 +123,6 @@ the treebank for review: {review_list}.
 Packages whose treebank states extra conditions:
 
 {special_rows}
-
-Per-package licenses are also listed in [docs/languages.md](docs/languages.md).
 
 ## Treebanks
 
@@ -208,19 +208,17 @@ def languages_page(catalog: list[dict], evaluation: dict) -> str:
         treebank = (entry["corpus"] or {}).get("treebank", "—")
         rows.append(
             f"| {entry['iso639_3']} | {entry['language']} | "
-            f"`{entry['distribution']}` | {entry['license']} | {mark} | "
             + " | ".join(cells)
-            + f" | {treebank} | {entry['wheel']['size'] / 1e6:.2f} |"
+            + f" | {mark} | {entry['license']} | `{entry['distribution']}` | "
+            f"{treebank} | {entry['wheel']['size'] / 1e6:.2f} |"
         )
     # The page must agree with the evaluation receipt it is rendered from.
     for mode, key in (("official", "official"), ("twofold", "two-fold")):
         expected = evaluation["summary"][key]
         assert len(accuracy[mode]) == expected["languages"]
         assert abs(float(mean(accuracy[mode])) - expected["macro"]["new"]) < 0.005
-    intro = LANGUAGES_INTRO.format(
-        generated=GENERATED,
-        version=catalog[0]["dictionary_version"],
-        packages=len(catalog),
+    intro = LANGUAGES_INTRO.format(generated=GENERATED, packages=len(catalog))
+    method = LANGUAGES_METHOD.format(
         official=len(accuracy["official"]),
         official_macro=mean(accuracy["official"]),
         official_copy=mean(copying["official"]),
@@ -231,7 +229,7 @@ def languages_page(catalog: list[dict], evaluation: dict) -> str:
         unscored=len(catalog) - len(scores),
         no_dev=marks["test†"],
     )
-    return intro + "\n".join(rows) + "\n"
+    return intro + "\n".join(rows) + "\n" + method
 
 
 def licenses_page(catalog: list[dict], sources: list[dict], policy: dict) -> str:

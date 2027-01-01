@@ -715,8 +715,8 @@ def test_language_table_marks_packages_that_only_copy() -> None:
         },
     }
     page = pages.languages_page(catalog, evaluation)
-    assert "| `udlex-dict-aaa` | MIT | 2-fold‡ | 75.00 | 50.00 |" in page
-    assert "| `udlex-dict-bbb` | MIT | 2-fold | 50.00 | 50.00 |" in page
+    assert "| 75.00 | 50.00 | 4 | 2-fold‡ | MIT | `udlex-dict-aaa` |" in page
+    assert "| 50.00 | 50.00 | 4 | 2-fold | MIT | `udlex-dict-bbb` |" in page
     assert "**2-fold‡** (1 languages)" in page
     catalog[0]["build"] = {"variant": "full"}
     assert "‡" not in pages.languages_page(catalog, evaluation)

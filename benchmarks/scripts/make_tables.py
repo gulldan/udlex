@@ -3,10 +3,10 @@
 usage: python -I make_tables.py
 
 Reads benchmarks/evidence (speed receipts, and other lemmatizers scored on the same
-test words in evidence/census) and the release catalog in dictionaries/catalog, and
-writes benchmarks/generated/numbers.tex, the macros that docs/benchmarks.md and the
-README take their numbers from. The comparison rules are stated next to the code that
-applies them.
+test words in evidence/census) and the release catalog in dictionaries/catalog, writes
+benchmarks/generated/numbers.tex and prints the comparison tables of README.md, which
+tests/test_readme.py compares with the README. The comparison rules are stated next to
+the code that applies them.
 """
 
 from __future__ import annotations
@@ -645,13 +645,8 @@ def load_macros() -> list[str]:
     return out
 
 
-def memory_rows() -> str:
-    """Return resident MB with the model and the test text loaded, after one sentence.
-
-    A row holds that system, then udlex from Rust and from Python on its languages; the
-    last row is udlex on all of them. The peak would mislead: a window grows until it
-    lasts long enough, so the faster a system, the more tokens it holds.
-    """
+def loaded_memory() -> dict[str, dict[str, list[float]]]:
+    """Return the resident bytes of every one-core cell by system and language."""
     loaded: dict[str, dict[str, list[float]]] = {}
     with gzip.open(EVIDENCE / "speed" / "cells.jsonl.gz", "rt", encoding="utf-8") as fh:
         for line in fh:
@@ -660,6 +655,17 @@ def memory_rows() -> str:
                 [ready] = cell["ready"]
                 runs = loaded.setdefault(cell["system"], {})
                 runs.setdefault(cell["lang"], []).append(ready["rss_load_kb"] * 1024)
+    return loaded
+
+
+def memory_rows() -> str:
+    """Return resident MB with the model and the test text loaded, after one sentence.
+
+    A row holds that system, then udlex from Rust and from Python on its languages; the
+    last row is udlex on all of them. The peak would mislead: a window grows until it
+    lasts long enough, so the faster a system, the more tokens it holds.
+    """
+    loaded = loaded_memory()
 
     def median(system: str, langs: dict[str, list[float]]) -> str:
         rss = statistics.median(statistics.median(loaded[system][i]) for i in langs)
@@ -676,8 +682,105 @@ def memory_rows() -> str:
     return "".join([*rows, f"\\midrule\nudlex & -- & {ours} \\\\\n"])
 
 
+# The README compares by language with the systems people ask about: on every language
+# that all four cover, and on five large ones that some of them lack.
+BY_LANGUAGE = ("udpipe2", "stanza", "spacy-lg", "simplemma")
+ALSO = {"arb", "hin", "jpn", "kor", "tur"}
+
+
+def readme_accuracy(scores: dict[str, dict]) -> list[str]:
+    """Return the README rows: every system, then the chosen languages one by one."""
+    found = {engine: pairs(engine, scores)[0] for engine in SCORED}
+    rows = []
+    for engine, got in found.items():
+        theirs = statistics.fmean(p.theirs for p in got)
+        ours = statistics.fmean(p.ours for p in got)
+        wins = sum(p.ours > p.theirs for p in got)
+        losses = sum(p.ours < p.theirs for p in got)
+        row = f"| {SCORED[engine]} | {len(got)} | {theirs:.2f} | {ours:.2f} | {wins} / {losses} |"
+        rows.append((-len(got), row))
+    table = [row for _, row in sorted(rows)]
+    theirs = {e: {p.iso: p.theirs for p in found[e]} for e in BY_LANGUAGE}
+    chosen = set.intersection(*(set(cells) for cells in theirs.values())) | ALSO
+    for iso in sorted(chosen, key=lambda i: language_name(scores[i])):
+        ours = 100 * scores[iso]["new"] / scores[iso]["tokens"]
+        cells = [ours, *(theirs[e].get(iso) for e in BY_LANGUAGE)]
+        best = max(f"{c:.2f}" for c in cells if c)
+        shown = [f"{c:.2f}" if c else "—" for c in cells]
+        shown = [f"**{c}**" if c == best else c for c in shown]
+        table.append(f"| {language_name(scores[iso])} `{iso}` | {' | '.join(shown)} |")
+    return table
+
+
+def language_name(row: dict) -> str:
+    """Return a language name without the qualifier that only specialists need."""
+    return row["language"].removeprefix("(Modern) ")
+
+
+def new_text() -> dict[str, dict[str, dict[str, float]]]:
+    """Return medians over the repeats of harness/new_text by system and language."""
+    runs: dict[tuple[str, str], list[dict]] = {}
+    path = EVIDENCE / "speed" / "new-text.jsonl.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        for line in fh:
+            row = json.loads(line)
+            runs.setdefault((row["system"], row["lang"]), []).append(row)
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    for (system, iso), rows in runs.items():
+        out.setdefault(system, {})[iso] = {
+            "first": 1e9 / statistics.median(r["first"] for r in rows),
+            "again": 1e9 / statistics.median(r["again"] for r in rows),
+            "rss": statistics.median(r["rss"] for r in rows),
+        }
+    return out
+
+
+def readme_speed(summary: dict[str, dict]) -> list[str]:
+    """Return the README rows of words per second on one core, and of memory.
+
+    simplemma, LemmaGen3 and udlex read a text that is new to them; the other systems
+    were timed on random samples of the test sentences, where a repeated word costs them
+    as much as a new one. udlex counts with its rate on new text throughout.
+    """
+    fresh = new_text()
+    ours = fresh["udlex-py"]
+    loaded = loaded_memory()
+    rows = []
+    for system, label in TIMED.items():
+        if system in fresh:
+            theirs = {i: row["first"] for i, row in fresh[system].items()}
+            memory = [row["rss"] for row in fresh[system].values()]
+        else:
+            cells = {k.split("/")[0]: k for k in summary if k.endswith(f"/{system}/1c")}
+            theirs = {i: summary[k]["wps"] for i, k in cells.items()}
+            memory = [statistics.median(loaded[system][i]) for i in theirs]
+        up = geomean([ours[i]["first"] / theirs[i] for i in theirs])
+        times = f"{up:.1f}" if up < 10 else rate(float(f"{up:.2g}"))
+        row = (
+            f"| {label} | {len(theirs)} | {rate(statistics.median(theirs.values()))} | "
+            f"{rate(statistics.median(ours[i]['first'] for i in theirs))} | {times}× | "
+            f"{statistics.median(memory) / 1e6:.0f} / "
+            f"{statistics.median(ours[i]['rss'] for i in theirs) / 1e6:.0f} |"
+        )
+        rows.append((up, row))
+    table = [row for _, row in sorted(rows)]
+    for system in ("udlex-py", "udlex-rs"):
+        cells = fresh[system].values()
+        first, again = (
+            rate(statistics.median(cell[key] for cell in cells))
+            for key in ("first", "again")
+        )
+        table.append(f"{system}: {first} on new text, {again} on repeated text")
+    for system in sorted(NEURAL):
+        keys = [k for k in summary if k.endswith(f"/{system}/gpu")]
+        table.append(
+            f"{system} on the GPU: {rate(statistics.median(summary[k]['wps'] for k in keys))}"
+        )
+    return table
+
+
 def main() -> None:
-    """Write generated/numbers.tex: every number and table body of the comparison."""
+    """Write generated/numbers.tex and print the tables of the README."""
     OUT.mkdir(exist_ok=True)
     scores = release_scores()
     summary = speed()
@@ -699,6 +802,7 @@ def main() -> None:
     ]
     header = "% Generated by scripts/make_tables.py; do not edit.\n"
     (OUT / "numbers.tex").write_text(header + "".join(numbers), encoding="utf-8")
+    print("\n".join(readme_accuracy(scores) + readme_speed(summary)))
 
 
 if __name__ == "__main__":

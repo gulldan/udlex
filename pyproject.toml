@@ -43,7 +43,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/gulldan/udlex"
-Documentation = "https://github.com/gulldan/udlex/tree/main/docs"
+Documentation = "https://github.com/gulldan/udlex#documentation"
 Repository = "https://github.com/gulldan/udlex"
 Issues = "https://github.com/gulldan/udlex/issues"
 Changelog = "https://github.com/gulldan/udlex/blob/main/CHANGELOG.md"
@@ -125,6 +125,11 @@ convention = "google"
   "S603", "S607",  # subprocess with a fixed argv to known tools (git, cargo, ...)
   "TRY003", "EM101", "EM102",  # inline error messages are fine in scripts
   "E501",    # the formatter wraps code; what stays long is prose, LaTeX, reports
+]
+"benchmarks/harness/new_text/new_text.py" = [
+  "PLC0415",  # a process imports only the library that it times
+  "S311",     # seeded order of the runs, not cryptography
+  "PLW1510",  # the return code is checked below, with the language in the message
 ]
 # The C9 speed harness: what it times decides these, not style.
 "benchmarks/harness/speed/{bench,worker}.py" = [

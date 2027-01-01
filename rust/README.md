@@ -57,8 +57,8 @@ English, Italian and Polish. Their file names contain `-nc`.
 
 [All languages](https://github.com/gulldan/udlex/blob/main/docs/languages.md) with
 license, accuracy and download size ·
-[Accuracy and speed](https://github.com/gulldan/udlex/blob/main/docs/benchmarks.md) next
-to ten other lemmatizers
+[Accuracy](https://github.com/gulldan/udlex#accuracy) and
+[speed](https://github.com/gulldan/udlex#speed) next to ten other lemmatizers
 
 ## Python, Go and C
 
